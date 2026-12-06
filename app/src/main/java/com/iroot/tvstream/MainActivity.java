@@ -153,9 +153,16 @@ public class MainActivity extends Activity {
             @Override public void onIsPlayingChanged(boolean isPlaying) {
                 updatePlayPauseButton();
             }
+            @Override public void onPlaybackStateChanged(int playbackState) {
+                updatePlayPauseButton();
+            }
             @Override public void onPlayerError(PlaybackException error) {
-                runOnUiThread(() -> Toast.makeText(MainActivity.this,
-                        "تعذر تشغيل المحتوى. راجع صلاحية الاشتراك أو صيغة البث.", Toast.LENGTH_LONG).show());
+                runOnUiThread(() -> {
+                    Toast.makeText(MainActivity.this,
+                            "تعذر تشغيل المحتوى (رمز الخطأ " + error.errorCode + "). راجع صلاحية الاشتراك أو صيغة البث.",
+                            Toast.LENGTH_LONG).show();
+                    showPlayerControls(true);
+                });
             }
         });
 
@@ -928,7 +935,7 @@ public class MainActivity extends Activity {
         addSettingCard(cards, "☆", "إدارة المفضلة", appPrefs.getStringSet("favorites", new HashSet<>()).size() + " عنصر", MINT, this::clearFavorites);
         addSettingCard(cards, "♙", "الحساب", "تغيير بيانات الاشتراك", BLUE, this::changeAccount);
         addSettingCard(cards, "◷", "مواقيت الصلاة", appPrefs.getString("prayer_city", "اختر المدينة"), PURPLE, () -> showPrayerSettings(false));
-        addSettingCard(cards, "i", "عن التطبيق", "i-root tv  •  0.5.0", PURPLE, this::about);
+        addSettingCard(cards, "i", "عن التطبيق", "i-root tv  •  0.8.0", PURPLE, this::about);
         setContentView(appRoot);
         if (cards.getChildCount() > 0) cards.getChildAt(0).requestFocus();
     }
@@ -1009,38 +1016,40 @@ public class MainActivity extends Activity {
     // PLAYER ----------------------------------------------------------------
     private boolean play(String url, String title) {
         boolean alreadyOnPlayer = "player".equals(currentScreen);
-        if (!alreadyOnPlayer) previousScreen = currentScreen;
-        currentTitle = title; currentUrl = url;
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        try {
-            player.setMediaItem(MediaItem.fromUri(url)); player.prepare(); player.play();
-        } catch (RuntimeException error) {
-            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-            currentScreen = alreadyOnPlayer ? "player" : previousScreen;
-            toast("تعذر فتح رابط البث. تحقق من بيانات الاشتراك أو صيغة الملف.");
-            return false;
-        }
-        currentScreen = "player";
-        if (playerScreen == null) {
+        if (!alreadyOnPlayer) {
+            previousScreen = currentScreen;
+            ViewGroup oldPlayerParent = (ViewGroup) playerView.getParent();
+            if (oldPlayerParent != null) oldPlayerParent.removeView(playerView);
+
             playerScreen = new FrameLayout(this);
             playerScreen.setBackgroundColor(Color.BLACK);
             playerView.setUseController(false);
             playerScreen.addView(playerView, new FrameLayout.LayoutParams(-1, -1));
             buildPlayerControls();
             playerScreen.addView(playerControls, createPlayerControlsLayoutParams());
-        }
-        ViewGroup old = (ViewGroup) playerView.getParent();
-        if (old != null && old != playerScreen) old.removeView(playerView);
-        if (playerView.getParent() == null) playerScreen.addView(playerView, 0, new FrameLayout.LayoutParams(-1, -1));
-        if (!alreadyOnPlayer) {
-            hidePlayerControls();
             setContentView(playerScreen);
             playerView.requestFocus();
-        } else if (playerControlsVisible) {
-            updateEpisodeButtons();
-            showPlayerControls(false);
         }
+
+        currentTitle = title;
+        currentUrl = url;
+        currentScreen = "player";
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        try {
+            // Attach the video surface to the visible screen before preparing the stream.
+            player.setMediaItem(MediaItem.fromUri(url));
+            player.prepare();
+            player.play();
+        } catch (RuntimeException error) {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            currentScreen = alreadyOnPlayer ? "player" : previousScreen;
+            toast("تعذر فتح رابط البث. تحقق من بيانات الاشتراك أو صيغة الملف.");
+            return false;
+        }
+
+        updateEpisodeButtons();
         updatePlayPauseButton();
+        if (alreadyOnPlayer && playerControlsVisible) showPlayerControls(false);
         return true;
     }
 
