@@ -72,6 +72,8 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -152,6 +154,14 @@ public class MainActivity extends Activity {
             if (!playerControlsVisible || playbackSeekBar == null || player == null) return;
             updatePlaybackProgress();
             playerUiHandler.postDelayed(this, 500);
+        }
+    };
+    private final Runnable persistPlaybackPositionTask = new Runnable() {
+        @Override public void run() {
+            if ("player".equals(currentScreen)) {
+                persistPlaybackPosition();
+                playerUiHandler.postDelayed(this, 5_000);
+            }
         }
     };
     private final List<MediaCatalog.Episode> activeEpisodes = new ArrayList<>();
@@ -239,6 +249,7 @@ public class MainActivity extends Activity {
             }
             @Override public void onPlaybackStateChanged(int playbackState) {
                 updatePlayPauseButton();
+                if (playbackState == Player.STATE_ENDED) clearSavedPlaybackPosition(currentUrl);
             }
             @Override public void onPlayerError(PlaybackException error) {
                 runOnUiThread(() -> {
@@ -2014,14 +2025,16 @@ public class MainActivity extends Activity {
             });
         }
 
+        if (alreadyOnPlayer) persistPlaybackPosition();
         currentTitle = title;
         currentUrl = url;
         awaitingAdhanResume = false;
         currentScreen = "player";
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        long resumePosition = savedPlaybackPosition(url);
         try {
-            // Attach the video surface to the visible screen before preparing the stream.
-            player.setMediaItem(MediaItem.fromUri(url));
+            // Apply the saved VOD position before preparing, so playback resumes immediately.
+            player.setMediaItem(MediaItem.fromUri(url), resumePosition);
             player.prepare();
             player.play();
         } catch (RuntimeException error) {
@@ -2034,7 +2047,47 @@ public class MainActivity extends Activity {
         updateEpisodeButtons();
         updatePlayPauseButton();
         showPlayerControls(false);
+        playerUiHandler.removeCallbacks(persistPlaybackPositionTask);
+        playerUiHandler.postDelayed(persistPlaybackPositionTask, 5_000);
+        if (resumePosition > 0)
+            toast("استكمال المشاهدة من " + formatPlaybackTime(resumePosition));
         return true;
+    }
+
+    private String playbackPositionKey(String url) {
+        if (url == null || url.isEmpty()) return null;
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(url.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder key = new StringBuilder("playback_position_");
+            for (byte value : digest) key.append(String.format(Locale.ROOT, "%02x", value & 0xff));
+            return key.toString();
+        } catch (NoSuchAlgorithmException impossible) {
+            return null;
+        }
+    }
+
+    private long savedPlaybackPosition(String url) {
+        String key = playbackPositionKey(url);
+        return key == null || appPrefs == null ? 0 : Math.max(0, appPrefs.getLong(key, 0));
+    }
+
+    private void persistPlaybackPosition() {
+        if (player == null || appPrefs == null || currentUrl == null || currentUrl.isEmpty()
+                || !"player".equals(currentScreen) || player.isCurrentMediaItemLive()
+                || !player.isCurrentMediaItemSeekable()) return;
+        long position = player.getCurrentPosition();
+        long duration = player.getDuration();
+        if (position < 0 || duration <= 0 || duration == androidx.media3.common.C.TIME_UNSET) return;
+        String key = playbackPositionKey(currentUrl);
+        if (key == null) return;
+        if (position >= duration - 5_000) appPrefs.edit().remove(key).apply();
+        else appPrefs.edit().putLong(key, position).apply();
+    }
+
+    private void clearSavedPlaybackPosition(String url) {
+        String key = playbackPositionKey(url);
+        if (key != null && appPrefs != null) appPrefs.edit().remove(key).apply();
     }
 
     private void buildPlayerControls() {
@@ -2255,8 +2308,10 @@ public class MainActivity extends Activity {
     }
 
     private void closePlayback() {
+        persistPlaybackPosition();
         playerUiHandler.removeCallbacks(hidePlayerControlsTask);
         playerUiHandler.removeCallbacks(updatePlaybackProgressTask);
+        playerUiHandler.removeCallbacks(persistPlaybackPositionTask);
         player.pause(); player.clearMediaItems();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         playerControlsVisible = false;
@@ -2628,6 +2683,21 @@ public class MainActivity extends Activity {
                 && event.getAction() == KeyEvent.ACTION_DOWN) {
             int key = event.getKeyCode();
             if (key == KeyEvent.KEYCODE_BACK || key == KeyEvent.KEYCODE_ESCAPE) return handlePlayerBack();
+            if (playerControlsVisible && playbackSeekBar != null && playbackSeekBar.hasFocus()
+                    && (key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT)
+                    && player != null && player.isCurrentMediaItemSeekable()) {
+                long duration = player.getDuration();
+                if (duration > 0 && duration != androidx.media3.common.C.TIME_UNSET) {
+                    long step = Math.max(10_000L, duration / 20L);
+                    long direction = key == KeyEvent.KEYCODE_DPAD_RIGHT ? 1L : -1L;
+                    long target = Math.max(0L, Math.min(duration,
+                            player.getCurrentPosition() + direction * step));
+                    player.seekTo(target);
+                    updatePlaybackProgress();
+                    schedulePlayerControlsHide();
+                    return true;
+                }
+            }
             if (event.getRepeatCount() == 0
                     && (key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER
                     || key == KeyEvent.KEYCODE_NUMPAD_ENTER)) {
@@ -2710,11 +2780,19 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        persistPlaybackPosition();
         playerUiHandler.removeCallbacks(hidePlayerControlsTask);
+        playerUiHandler.removeCallbacks(updatePlaybackProgressTask);
+        playerUiHandler.removeCallbacks(persistPlaybackPositionTask);
         playerUiHandler.removeCallbacks(nextAdhanSceneTask);
         if (adhanShowing) hidePrayerAdhan();
         if (player != null) player.release();
         io.shutdownNow(); imageIo.shutdownNow();
         super.onDestroy();
+    }
+
+    @Override protected void onStop() {
+        persistPlaybackPosition();
+        super.onStop();
     }
 }
