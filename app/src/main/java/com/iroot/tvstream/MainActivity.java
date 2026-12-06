@@ -71,6 +71,7 @@ import java.io.FileOutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -140,6 +141,14 @@ public class MainActivity extends Activity {
     private final List<MediaCatalog.Episode> activeEpisodes = new ArrayList<>();
     private String activeSeriesTitle = "";
     private int activeEpisodeIndex = -1;
+    private MediaCatalog.Entry detailEntry;
+    private MediaCatalog.Details detailData;
+    private ListView detailEpisodeList;
+    private BaseAdapter detailEpisodeAdapter;
+    private Button detailResumeButton;
+    private Button detailSeasonButton;
+    private Button detailEpisodesButton;
+    private String selectedDetailSeason = "all";
     private boolean playerControlsVisible;
     private boolean closeDialogShowing;
     private boolean adhanShowing;
@@ -706,34 +715,273 @@ public class MainActivity extends Activity {
     }
 
     private void selectEntry(MediaCatalog.Entry entry) {
-        activeEpisodes.clear(); activeEpisodeIndex = -1; activeSeriesTitle = "";
-        if (MediaCatalog.SERIES.equals(entry.kind)) loadEpisodes(entry);
-        else play(client.playbackUrl(entry), entry.name);
+        if (MediaCatalog.LIVE.equals(entry.kind)) {
+            activeEpisodes.clear(); activeEpisodeIndex = -1; activeSeriesTitle = "";
+            play(client.playbackUrl(entry), entry.name);
+        } else loadMediaDetails(entry);
     }
 
-    private void loadEpisodes(MediaCatalog.Entry series) {
-        showLoading("جارٍ تحميل حلقات " + series.name);
+    private void loadMediaDetails(MediaCatalog.Entry entry) {
+        showLoading("جارٍ تحميل تفاصيل " + entry.name);
         io.execute(() -> {
             try {
-                List<MediaCatalog.Episode> episodes = client.seriesEpisodes(series.id);
+                MediaCatalog.Details details = client.mediaDetails(entry);
                 runOnUiThread(() -> {
-                    rebuildContent();
-                    if (episodes.isEmpty()) { toast("لا توجد حلقات متاحة"); return; }
-                    String[] labels = new String[episodes.size()];
-                    for (int i = 0; i < episodes.size(); i++) {
-                        MediaCatalog.Episode e = episodes.get(i);
-                        labels[i] = "الموسم " + e.season + "   •   " + e.name;
+                    detailEntry = entry;
+                    detailData = details;
+                    selectedDetailSeason = "all";
+                    activeEpisodes.clear(); activeEpisodeIndex = -1; activeSeriesTitle = entry.name;
+                    if (MediaCatalog.SERIES.equals(entry.kind)) {
+                        activeEpisodes.addAll(details.episodes);
+                        String savedEpisode = appPrefs.getString(lastEpisodeKey(entry), "");
+                        for (int i = 0; i < activeEpisodes.size(); i++) {
+                            if (activeEpisodes.get(i).id.equals(savedEpisode)) { activeEpisodeIndex = i; break; }
+                        }
                     }
-                    new AlertDialog.Builder(this).setTitle(series.name).setItems(labels, (d, which) -> {
-                        activeSeriesTitle = series.name;
-                        activeEpisodes.clear(); activeEpisodes.addAll(episodes);
-                        playEpisodeAt(which);
-                    }).setNegativeButton("رجوع", null).show();
+                    showMediaDetails(entry, details);
                 });
             } catch (Exception e) {
-                runOnUiThread(() -> { rebuildContent(); toast("تعذر تحميل حلقات المسلسل"); });
+                runOnUiThread(() -> {
+                    if (MediaCatalog.MOVIE.equals(entry.kind)) {
+                        detailEntry = entry;
+                        detailData = new MediaCatalog.Details();
+                        selectedDetailSeason = "all";
+                        showMediaDetails(entry, detailData);
+                        toast("تعذر تحميل بعض معلومات الفيلم؛ يمكنك تشغيله من هنا");
+                    } else {
+                        rebuildContent(); toast("تعذر تحميل تفاصيل المسلسل والحلقات");
+                    }
+                });
             }
         });
+    }
+
+    private String lastEpisodeKey(MediaCatalog.Entry entry) { return "last_episode_" + entry.id; }
+
+    private void showMediaDetails(MediaCatalog.Entry entry, MediaCatalog.Details details) {
+        currentScreen = "details";
+        appRoot = new LinearLayout(this);
+        appRoot.setOrientation(LinearLayout.VERTICAL);
+        appRoot.setPadding(dp(24), dp(12), dp(24), dp(12));
+        appRoot.setBackgroundColor(BG);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        Button back = iconButton("‹", "العودة للقائمة");
+        header.addView(back, new LinearLayout.LayoutParams(dp(58), dp(48)));
+        back.setOnClickListener(v -> rebuildContent());
+        TextView heading = text(entry.name, wideLayout ? 23 : 19, Color.WHITE, true);
+        heading.setMaxLines(1); heading.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams headingParams = new LinearLayout.LayoutParams(0, dp(48), 1);
+        headingParams.leftMargin = dp(12); header.addView(heading, headingParams);
+        appRoot.addView(header);
+
+        LinearLayout summary = new LinearLayout(this);
+        summary.setOrientation(LinearLayout.HORIZONTAL);
+        summary.setGravity(Gravity.CENTER_VERTICAL);
+        summary.setPadding(dp(10), dp(8), dp(10), dp(8));
+        summary.setBackground(rounded(PANEL, 16));
+        int posterWidth = wideLayout ? dp(126) : dp(96);
+        int posterHeight = wideLayout ? dp(160) : dp(132);
+        FrameLayout poster = new FrameLayout(this);
+        poster.setBackground(tileGradient(posterColor(entry), true));
+        ImageView artwork = new ImageView(this);
+        artwork.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        poster.addView(artwork, new FrameLayout.LayoutParams(-1, -1));
+        TextView placeholder = text(MediaCatalog.SERIES.equals(entry.kind) ? "▣" : "▶", 38, Color.WHITE, true);
+        placeholder.setGravity(Gravity.CENTER);
+        placeholder.setBackground(tileGradient(posterColor(entry), true));
+        poster.addView(placeholder, new FrameLayout.LayoutParams(-1, -1));
+        String artworkUrl = details.cover == null || details.cover.isEmpty() ? entry.icon : details.cover;
+        if (appPrefs.getBoolean("previews", true) && artworkUrl != null && !artworkUrl.isEmpty())
+            loadPoster(artwork, placeholder, artworkUrl);
+        LinearLayout.LayoutParams posterParams = new LinearLayout.LayoutParams(posterWidth, posterHeight);
+        posterParams.rightMargin = dp(14); summary.addView(poster, posterParams);
+
+        LinearLayout info = new LinearLayout(this);
+        info.setOrientation(LinearLayout.VERTICAL);
+        info.setGravity(Gravity.CENTER_VERTICAL);
+        summary.addView(info, new LinearLayout.LayoutParams(0, -1, 1));
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView name = text(entry.name, wideLayout ? 20 : 16, Color.WHITE, true);
+        name.setMaxLines(2); name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        titleRow.addView(name, new LinearLayout.LayoutParams(0, dp(46), 1));
+        Button favorite = iconButton(isFavorite(entry) ? "★" : "☆", "إضافة إلى المفضلة");
+        favorite.setTextColor(isFavorite(entry) ? MINT : Color.WHITE);
+        favorite.setFocusableInTouchMode(false);
+        titleRow.addView(favorite, new LinearLayout.LayoutParams(dp(52), dp(46)));
+        favorite.setOnClickListener(v -> toggleFavorite(entry, favorite));
+        info.addView(titleRow);
+        String metadata = metadataLine(details);
+        TextView meta = text(metadata, wideLayout ? 13 : 11, MUTED, false);
+        meta.setMaxLines(wideLayout ? 2 : 1); meta.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        info.addView(meta, new LinearLayout.LayoutParams(-1, dp(30)));
+        TextView plot = text(details.plot == null || details.plot.isEmpty() ? "لا تتوفر نبذة عن هذا العمل." : details.plot,
+                wideLayout ? 13 : 11, 0xFFE3DDF0, false);
+        plot.setGravity(Gravity.TOP | Gravity.RIGHT);
+        plot.setMaxLines(wideLayout ? 3 : 2); plot.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        info.addView(plot, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout.LayoutParams summaryParams = new LinearLayout.LayoutParams(-1, wideLayout ? dp(184) : dp(150));
+        summaryParams.topMargin = dp(8); appRoot.addView(summary, summaryParams);
+
+        if (MediaCatalog.SERIES.equals(entry.kind)) {
+            addSeriesActions(entry, details);
+            TextView listHeading = text("الحلقات  •  " + filteredDetailEpisodes().size() + " حلقة", 16, Color.WHITE, true);
+            listHeading.setPadding(dp(8), 0, dp(8), 0);
+            appRoot.addView(listHeading, new LinearLayout.LayoutParams(-1, dp(40)));
+            detailEpisodeList = new ListView(this);
+            detailEpisodeList.setId(View.generateViewId());
+            detailEpisodeList.setDivider(new android.graphics.drawable.ColorDrawable(0xFF34264E));
+            detailEpisodeList.setDividerHeight(dp(1));
+            detailEpisodeList.setSelector(categorySelector());
+            detailEpisodeList.setBackground(rounded(PANEL, 14));
+            detailEpisodeAdapter = new EpisodeAdapter();
+            detailEpisodeList.setAdapter(detailEpisodeAdapter);
+            detailEpisodeList.setOnItemClickListener((parent, view, position, id) -> {
+                List<MediaCatalog.Episode> shown = filteredDetailEpisodes();
+                if (position >= 0 && position < shown.size()) playSelectedEpisode(shown.get(position));
+            });
+            if (detailResumeButton != null && detailEpisodeList.getCount() > 0) {
+                detailResumeButton.setNextFocusDownId(detailEpisodeList.getId());
+                detailSeasonButton.setNextFocusDownId(detailEpisodeList.getId());
+                detailEpisodesButton.setNextFocusDownId(detailEpisodeList.getId());
+                detailEpisodeList.setNextFocusUpId(detailEpisodesButton.getId());
+            }
+            appRoot.addView(detailEpisodeList, new LinearLayout.LayoutParams(-1, 0, 1));
+            if (details.episodes.isEmpty()) toast("لا توجد حلقات متاحة لهذا المسلسل");
+        } else {
+            Button playMovie = actionButton("▶   تشغيل الفيلم", MINT);
+            LinearLayout.LayoutParams playParams = new LinearLayout.LayoutParams(-1, dp(56));
+            playParams.topMargin = dp(10); appRoot.addView(playMovie, playParams);
+            playMovie.setOnClickListener(v -> play(client.playbackUrl(entry), entry.name));
+            playMovie.requestFocus();
+        }
+        setContentView(appRoot);
+        if (MediaCatalog.SERIES.equals(entry.kind)) detailResumeButton.requestFocus();
+    }
+
+    private String metadataLine(MediaCatalog.Details details) {
+        List<String> parts = new ArrayList<>();
+        if (details.genre != null && !details.genre.isEmpty()) parts.add(details.genre);
+        if (details.releaseDate != null && !details.releaseDate.isEmpty()) parts.add(details.releaseDate);
+        if (details.rating != null && !details.rating.isEmpty()) parts.add("★ " + details.rating);
+        if (details.director != null && !details.director.isEmpty()) parts.add("إخراج " + details.director);
+        if (details.cast != null && !details.cast.isEmpty()) parts.add("بطولة " + details.cast);
+        if (parts.isEmpty()) return detailEntry != null && MediaCatalog.SERIES.equals(detailEntry.kind) ? "مسلسل" : "فيلم";
+        StringBuilder value = new StringBuilder();
+        for (String part : parts) { if (value.length() > 0) value.append("  •  "); value.append(part); }
+        return value.toString();
+    }
+
+    private void addSeriesActions(MediaCatalog.Entry entry, MediaCatalog.Details details) {
+        LinearLayout actions = new LinearLayout(this);
+        actions.setGravity(Gravity.CENTER_VERTICAL);
+        actions.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        actions.setPadding(0, dp(8), 0, dp(6));
+        detailResumeButton = actionButton(resumeEpisodeLabel(), MINT);
+        detailSeasonButton = actionButton(seasonLabel() + "  ▾", TILE);
+        detailEpisodesButton = actionButton("الحلقات  (" + details.episodes.size() + ")", TILE);
+        detailResumeButton.setId(View.generateViewId());
+        detailSeasonButton.setId(View.generateViewId());
+        detailEpisodesButton.setId(View.generateViewId());
+        Button[] buttons = {detailResumeButton, detailSeasonButton, detailEpisodesButton};
+        for (Button button : buttons) {
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(48), 1);
+            p.setMargins(dp(4), 0, dp(4), 0); actions.addView(button, p);
+        }
+        appRoot.addView(actions, new LinearLayout.LayoutParams(-1, dp(62)));
+        detailResumeButton.setOnClickListener(v -> {
+            int index = activeEpisodeIndex >= 0 ? activeEpisodeIndex : 0;
+            if (!activeEpisodes.isEmpty()) playEpisodeAt(index);
+        });
+        detailSeasonButton.setOnClickListener(v -> chooseSeason(detailSeasonButton));
+        detailEpisodesButton.setOnClickListener(v -> {
+            if (detailEpisodeList != null && detailEpisodeList.getCount() > 0) {
+                detailEpisodeList.setSelection(0); detailEpisodeList.requestFocus();
+            }
+        });
+        detailResumeButton.setNextFocusDownId(detailSeasonButton.getId());
+        detailSeasonButton.setNextFocusDownId(detailEpisodesButton.getId());
+        detailEpisodesButton.setNextFocusUpId(detailSeasonButton.getId());
+    }
+
+    private String resumeEpisodeLabel() {
+        if (activeEpisodeIndex >= 0 && activeEpisodeIndex < activeEpisodes.size()) {
+            MediaCatalog.Episode episode = activeEpisodes.get(activeEpisodeIndex);
+            return "▶ استكمال: " + episode.name;
+        }
+        return "▶ ابدأ الحلقة الأولى";
+    }
+
+    private String seasonLabel() { return "all".equals(selectedDetailSeason) ? "كل المواسم" : "الموسم " + selectedDetailSeason; }
+
+    private List<MediaCatalog.Episode> filteredDetailEpisodes() {
+        List<MediaCatalog.Episode> result = new ArrayList<>();
+        if (detailData == null) return result;
+        for (MediaCatalog.Episode episode : detailData.episodes)
+            if ("all".equals(selectedDetailSeason) || selectedDetailSeason.equals(episode.season)) result.add(episode);
+        return result;
+    }
+
+    private void chooseSeason(Button seasonButton) {
+        if (detailData == null) return;
+        List<String> seasons = new ArrayList<>();
+        seasons.add("all");
+        for (MediaCatalog.Episode episode : detailData.episodes)
+            if (!seasons.contains(episode.season)) seasons.add(episode.season);
+        Collections.sort(seasons, (a, b) -> {
+            if ("all".equals(a)) return -1; if ("all".equals(b)) return 1;
+            return Integer.compare(parseSeasonNumber(a), parseSeasonNumber(b));
+        });
+        String[] labels = new String[seasons.size()];
+        for (int i = 0; i < seasons.size(); i++) labels[i] = "all".equals(seasons.get(i)) ? "كل المواسم" : "الموسم " + seasons.get(i);
+        int checked = Math.max(0, seasons.indexOf(selectedDetailSeason));
+        new AlertDialog.Builder(this).setTitle("اختيار الموسم")
+                .setSingleChoiceItems(labels, checked, (dialog, which) -> {
+                    selectedDetailSeason = seasons.get(which);
+                    seasonButton.setText(seasonLabel() + "  ▾");
+                    if (detailEpisodeAdapter != null) detailEpisodeAdapter.notifyDataSetChanged();
+                    dialog.dismiss();
+                }).setNegativeButton("إلغاء", null).show();
+    }
+
+    private int parseSeasonNumber(String value) {
+        try { return Integer.parseInt(value.replaceAll("[^0-9]", "")); }
+        catch (Exception ignored) { return 0; }
+    }
+
+    private void playSelectedEpisode(MediaCatalog.Episode episode) {
+        int index = activeEpisodes.indexOf(episode);
+        if (index >= 0) playEpisodeAt(index);
+    }
+
+    private class EpisodeAdapter extends BaseAdapter {
+        @Override public int getCount() { return filteredDetailEpisodes().size(); }
+        @Override public Object getItem(int position) { return filteredDetailEpisodes().get(position); }
+        @Override public long getItemId(int position) { return position; }
+        @Override public View getView(int position, View convertView, ViewGroup parent) {
+            MediaCatalog.Episode episode = filteredDetailEpisodes().get(position);
+            LinearLayout row = new LinearLayout(MainActivity.this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(16), dp(8), dp(16), dp(8));
+            row.setBackground(posterCardSelector());
+            LinearLayout labels = new LinearLayout(MainActivity.this);
+            labels.setOrientation(LinearLayout.VERTICAL);
+            TextView title = text(episode.name, wideLayout ? 16 : 14, Color.WHITE, true);
+            title.setMaxLines(1); title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            labels.addView(title, new LinearLayout.LayoutParams(-1, dp(28)));
+            String subtitle = "الموسم " + episode.season + "  •  الحلقة " + episode.episodeNumber;
+            if (episode.duration != null && !episode.duration.isEmpty()) subtitle += "  •  " + episode.duration;
+            TextView meta = text(subtitle, wideLayout ? 12 : 11, MUTED, false);
+            labels.addView(meta, new LinearLayout.LayoutParams(-1, dp(24)));
+            row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
+            TextView play = text("▶", 22, MINT, true); play.setGravity(Gravity.CENTER);
+            row.addView(play, new LinearLayout.LayoutParams(dp(44), dp(48)));
+            row.setOnFocusChangeListener((v, focused) -> row.setBackground(focused ? outlined(TILE, Color.WHITE, 2) : rounded(TILE, 12)));
+            return row;
+        }
     }
 
     // PRAYER TIMES ----------------------------------------------------------
@@ -1573,6 +1821,9 @@ public class MainActivity extends Activity {
         MediaCatalog.Episode episode = activeEpisodes.get(index);
         if (play(client.episodeUrl(episode), activeSeriesTitle + " — " + episode.name)) {
             activeEpisodeIndex = index;
+            if (detailEntry != null && MediaCatalog.SERIES.equals(detailEntry.kind))
+                appPrefs.edit().putString(lastEpisodeKey(detailEntry), episode.id).apply();
+            if (detailResumeButton != null) detailResumeButton.setText(resumeEpisodeLabel());
             updateEpisodeButtons();
         }
     }
@@ -1611,9 +1862,12 @@ public class MainActivity extends Activity {
         playerControlsVisible = false;
         currentScreen = previousScreen;
         currentUrl = ""; currentTitle = "";
-        activeEpisodes.clear(); activeEpisodeIndex = -1; activeSeriesTitle = "";
+        if (!"details".equals(previousScreen)) {
+            activeEpisodes.clear(); activeEpisodeIndex = -1; activeSeriesTitle = "";
+        }
         if (playerControls != null) playerControls.setVisibility(View.GONE);
-        if ("home".equals(previousScreen)) showHome(vault.load());
+        if ("details".equals(previousScreen) && detailEntry != null) showMediaDetails(detailEntry, detailData);
+        else if ("home".equals(previousScreen)) showHome(vault.load());
         else rebuildContent();
     }
 
@@ -1654,18 +1908,6 @@ public class MainActivity extends Activity {
             fallback.setBackground(tileGradient(posterColor(entry), true));
             posterFrame.addView(fallback, new FrameLayout.LayoutParams(-1, -1));
             if (appPrefs.getBoolean("previews", true) && entry.icon != null && !entry.icon.isEmpty()) loadPoster(image, fallback, entry.icon);
-
-            Button favorite = iconButton(isFavorite(entry) ? "★" : "☆", "المفضلة");
-            favorite.setTextColor(isFavorite(entry) ? MINT : Color.WHITE);
-            favorite.setTag("favorite_toggle");
-            favorite.setId(View.generateViewId());
-            favorite.setFocusable(true);
-            favorite.setFocusableInTouchMode(false);
-            card.setNextFocusDownId(favorite.getId());
-            favorite.setNextFocusUpId(card.getId());
-            FrameLayout.LayoutParams fp = new FrameLayout.LayoutParams(dp(42), dp(40), Gravity.TOP | Gravity.RIGHT);
-            fp.setMargins(0, dp(5), dp(5), 0); posterFrame.addView(favorite, fp);
-            favorite.setOnClickListener(v -> toggleFavorite(entry, favorite));
 
             TextView name = text(entry.name, wideLayout ? 12 : 13, Color.WHITE, true);
             name.setMaxLines(2); name.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -2018,6 +2260,7 @@ public class MainActivity extends Activity {
     @Override public void onBackPressed() {
         if (adhanShowing && !adhanPromptShowing) return;
         if ("player".equals(currentScreen)) { handlePlayerBack(); return; }
+        if ("details".equals(currentScreen)) { rebuildContent(); return; }
         if ("prayerSettings".equals(currentScreen)) {
             if (initialPrayerSetup) { initialPrayerSetup = false; showHome(vault.load()); }
             else showSettings();
