@@ -94,9 +94,13 @@ final class XtreamClient {
                 int number = integer(episode, "episode_num", i + 1);
                 String duration = firstNonEmpty(episode, "duration", "duration_secs");
                 JSONObject episodeInfo = episode.optJSONObject("info");
-                if (duration.isEmpty() && episodeInfo != null) duration = firstNonEmpty(episodeInfo, "duration", "duration_secs");
+                if (episodeInfo != null) {
+                    if (duration.isEmpty()) duration = firstNonEmpty(episodeInfo, "duration", "duration_secs");
+                }
                 if (duration.matches("\\d+")) duration = formatDuration(duration);
-                details.episodes.add(new MediaCatalog.Episode(id, name, ext, season, number, duration));
+                String icon = firstNonEmpty(episode, "movie_image", "cover", "stream_icon");
+                if (icon.isEmpty() && episodeInfo != null) icon = firstNonEmpty(episodeInfo, "movie_image", "cover", "stream_icon");
+                details.episodes.add(new MediaCatalog.Episode(id, name, ext, season, number, duration, resolveImageUrl(icon)));
             }
         }
         Collections.sort(details.episodes, Comparator
