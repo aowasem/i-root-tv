@@ -485,6 +485,7 @@ public class MainActivity extends Activity {
             posterGrid = makePosterGrid();
             posterGrid.setId(View.generateViewId());
             categoryList.setNextFocusRightId(posterGrid.getId());
+            posterGrid.setNextFocusLeftId(categoryList.getId());
             categoryList.setNextFocusUpId(searchInput.getId());
             searchInput.setNextFocusDownId(categoryList.getId());
             body.addView(posterGrid, new LinearLayout.LayoutParams(0, -1, 1));
@@ -528,6 +529,7 @@ public class MainActivity extends Activity {
         grid.setSelector(android.R.color.transparent);
         grid.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         grid.setFocusable(true); grid.setFocusableInTouchMode(false);
+        grid.setItemsCanFocus(true);
         posterAdapter = new PosterAdapter(this);
         grid.setAdapter(posterAdapter);
         grid.setOnItemClickListener((parent, view, position, id) -> selectEntry(visibleEntries.get(position)));
@@ -1000,12 +1002,8 @@ public class MainActivity extends Activity {
         }
         ViewGroup old = (ViewGroup) playerView.getParent(); if (old != null) old.removeView(playerView);
         FrameLayout screen = new FrameLayout(this); screen.setBackgroundColor(Color.BLACK);
+        // Keep the video unobstructed; the stream title is intentionally not overlaid.
         screen.addView(playerView, new FrameLayout.LayoutParams(-1, -1));
-        TextView label = text(title, 18, Color.WHITE, true);
-        label.setPadding(dp(18), dp(12), dp(18), dp(12));
-        label.setBackground(rounded(0xAA101827, 14));
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
-        lp.setMargins(dp(18), dp(16), dp(18), 0); screen.addView(label, lp);
         setContentView(screen); playerView.requestFocus();
     }
 
@@ -1038,6 +1036,10 @@ public class MainActivity extends Activity {
 
             Button favorite = iconButton(isFavorite(entry) ? "★" : "☆", "المفضلة");
             favorite.setTextColor(isFavorite(entry) ? MINT : Color.WHITE);
+            // The poster card owns D-pad focus; the star remains clickable by touch,
+            // but must not intercept remote navigation away from the category panel.
+            favorite.setFocusable(false);
+            favorite.setFocusableInTouchMode(false);
             FrameLayout.LayoutParams fp = new FrameLayout.LayoutParams(dp(48), dp(44), Gravity.TOP | Gravity.RIGHT);
             fp.setMargins(0, dp(5), dp(5), 0); posterFrame.addView(favorite, fp);
             favorite.setOnClickListener(v -> { toggleFavorite(entry); });
@@ -1267,6 +1269,41 @@ public class MainActivity extends Activity {
 
     private int dp(int value) {
         return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    private boolean focusPosterAt(int requestedPosition) {
+        if (posterGrid == null || visibleEntries.isEmpty()) return false;
+        int position = Math.max(0, Math.min(requestedPosition, visibleEntries.size() - 1));
+        posterGrid.setSelection(position);
+        posterGrid.requestFocus();
+        posterGrid.post(() -> {
+            int childIndex = position - posterGrid.getFirstVisiblePosition();
+            View card = posterGrid.getChildAt(childIndex);
+            if (card != null && card.isFocusable()) card.requestFocus();
+        });
+        return true;
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0
+                && "content".equals(currentScreen) && wideLayout
+                && categoryList != null && posterGrid != null) {
+            int key = event.getKeyCode();
+            if ((key == KeyEvent.KEYCODE_DPAD_RIGHT || key == KeyEvent.KEYCODE_DPAD_LEFT)
+                    && categoryList.hasFocus()) {
+                int selected = posterGrid.getSelectedItemPosition();
+                return focusPosterAt(selected < 0 ? 0 : selected) || super.dispatchKeyEvent(event);
+            }
+            if (key == KeyEvent.KEYCODE_DPAD_LEFT && posterGrid.hasFocus()) {
+                int selected = posterGrid.getSelectedItemPosition();
+                int columns = Math.max(1, posterGrid.getNumColumns());
+                if (selected >= 0 && selected % columns == 0) {
+                    categoryList.requestFocus();
+                    return true;
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     @Override public void onBackPressed() {
