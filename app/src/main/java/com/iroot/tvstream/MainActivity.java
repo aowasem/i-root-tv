@@ -211,6 +211,7 @@ public class MainActivity extends Activity {
     private String currentTitle = "";
     private String currentUrl = "";
     private boolean consumedPlayerCenterUp;
+    private long pendingDpadSeekMs = -1L;
     private String settingsReturnScreen = "home";
     private boolean connecting;
     private boolean wideLayout;
@@ -2021,13 +2022,15 @@ public class MainActivity extends Activity {
                         awaitingAdhanResume = false;
                         player.play();
                     }
-                    showPlayerControls(false);
+                    // A video tap reveals controls without toggling playback.
+                    showPlayerControls(true);
                 }
-                return false;
+                return true;
             });
         }
         currentTitle = title;
         currentUrl = url;
+        pendingDpadSeekMs = -1L;
         awaitingAdhanResume = false;
         currentScreen = "player";
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -2080,6 +2083,7 @@ public class MainActivity extends Activity {
                 }
             }
             @Override public void onStartTrackingTouch(SeekBar seekBar) {
+                pendingDpadSeekMs = -1L;
                 playerUiHandler.removeCallbacks(updatePlaybackProgressTask);
             }
             @Override public void onStopTrackingTouch(SeekBar seekBar) {
@@ -2193,10 +2197,18 @@ public class MainActivity extends Activity {
         if ("player".equals(currentScreen) && playerView != null) playerView.requestFocus();
     }
 
+    private void updateDpadSeekPreview(long duration) {
+        if (pendingDpadSeekMs < 0 || playbackSeekBar == null || playbackTimeLabel == null) return;
+        int progress = (int) Math.max(0L, Math.min(1000L, pendingDpadSeekMs * 1000L / duration));
+        playbackSeekBar.setProgress(progress);
+        playbackTimeLabel.setText(formatPlaybackTime(pendingDpadSeekMs) + " / " + formatPlaybackTime(duration));
+    }
+
     private void updatePlaybackProgress() {
         if (player == null || playbackSeekBar == null || playbackTimeLabel == null) return;
         long duration = player.getDuration();
-        long position = Math.max(0, player.getCurrentPosition());
+        long position = pendingDpadSeekMs >= 0 && playbackSeekBar.hasFocus()
+                ? pendingDpadSeekMs : Math.max(0, player.getCurrentPosition());
         boolean seekable = player.isCurrentMediaItemSeekable()
                 && duration > 0 && duration != androidx.media3.common.C.TIME_UNSET;
         playbackSeekBar.setEnabled(seekable);
@@ -2275,6 +2287,7 @@ public class MainActivity extends Activity {
     }
 
     private void closePlayback() {
+        pendingDpadSeekMs = -1L;
         playerUiHandler.removeCallbacks(hidePlayerControlsTask);
         playerUiHandler.removeCallbacks(updatePlaybackProgressTask);
         player.pause(); player.clearMediaItems();
@@ -2700,10 +2713,11 @@ public class MainActivity extends Activity {
                         && player != null && player.isCurrentMediaItemSeekable()) {
                     long duration = player.getDuration();
                     if (duration > 0 && duration != androidx.media3.common.C.TIME_UNSET) {
+                        long base = pendingDpadSeekMs >= 0 ? pendingDpadSeekMs : player.getCurrentPosition();
                         long step = Math.max(10_000L, duration / 20L);
                         long delta = key == KeyEvent.KEYCODE_DPAD_RIGHT ? step : -step;
-                        player.seekTo(Math.max(0L, Math.min(duration, player.getCurrentPosition() + delta)));
-                        updatePlaybackProgress();
+                        pendingDpadSeekMs = Math.max(0L, Math.min(duration, base + delta));
+                        updateDpadSeekPreview(duration);
                         schedulePlayerControlsHide();
                         return true;
                     }
@@ -2716,7 +2730,7 @@ public class MainActivity extends Activity {
                         consumedPlayerCenterUp = true;
                         return true;
                     }
-                    if (!playerControlsVisible || playerView.hasFocus()) {
+                    if (!playerControlsVisible || playerButtonsRow == null || !playerButtonsRow.hasFocus()) {
                         consumedPlayerCenterUp = true;
                         showPlayerControls(true);
                         return true;
@@ -2726,6 +2740,17 @@ public class MainActivity extends Activity {
                         || key == KeyEvent.KEYCODE_DPAD_UP || key == KeyEvent.KEYCODE_DPAD_DOWN)) {
                     schedulePlayerControlsHide();
                 }
+            } else if (event.getAction() == KeyEvent.ACTION_UP
+                    && (key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT)
+                    && pendingDpadSeekMs >= 0) {
+                long target = pendingDpadSeekMs;
+                pendingDpadSeekMs = -1L;
+                if (player != null && player.isCurrentMediaItemSeekable()) {
+                    player.seekTo(target);
+                    updatePlaybackProgress();
+                    schedulePlayerControlsHide();
+                }
+                return true;
             } else if (event.getAction() == KeyEvent.ACTION_UP && center) {
                 if (consumedPlayerCenterUp) {
                     consumedPlayerCenterUp = false;
