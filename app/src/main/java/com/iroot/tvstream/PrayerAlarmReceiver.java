@@ -18,6 +18,9 @@ import java.util.concurrent.Executors;
 public final class PrayerAlarmReceiver extends android.content.BroadcastReceiver {
     static final String ACTION_PRAYER = "com.iroot.tvstream.PRAYER_ALERT";
     static final String ACTION_REFRESH = "com.iroot.tvstream.PRAYER_REFRESH";
+    static final String ACTION_ADHAN_STARTED = "com.iroot.tvstream.ADHAN_STARTED";
+    static final String ACTION_ADHAN_FINISHED = "com.iroot.tvstream.ADHAN_FINISHED";
+    static final String ACTION_STOP_ADHAN = "com.iroot.tvstream.STOP_ADHAN";
     static final String NASSER_AZAN_URL = "https://archive.org/download/quran_qtami/azan.MP3";
     static final String CHANNEL_SOUND = "prayer_alert_sound";
     static final String CHANNEL_SILENT = "prayer_alert_silent";
@@ -49,6 +52,8 @@ public final class PrayerAlarmReceiver extends android.content.BroadcastReceiver
             } catch (RuntimeException error) {
                 showNotification(context, prayer, false);
             }
+            context.sendBroadcast(new Intent(ACTION_ADHAN_STARTED).setPackage(context.getPackageName())
+                    .putExtra("prayer_name", prayer));
         } else showNotification(context, prayer, true);
     }
 

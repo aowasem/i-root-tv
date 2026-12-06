@@ -3,8 +3,10 @@ package com.iroot.tvstream;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
@@ -64,6 +66,8 @@ import org.json.JSONObject;
 
 import java.io.InputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
@@ -91,6 +95,18 @@ public class MainActivity extends Activity {
     private static final int AMBER = Color.rgb(159, 73, 222);
     private static final int PURPLE = Color.rgb(77, 39, 142);
     private static final int MUTED = Color.rgb(183, 174, 205);
+    private static final String[][] MOSQUE_SCENES = {
+            {"المسجد الحرام — مكة المكرمة", "Masjid al-Haram panorama.JPG", "Bluemangoa2z", "CC BY 3.0",
+                    "https://commons.wikimedia.org/wiki/File:Masjid_al-Haram_panorama.JPG"},
+            {"جامع السلطان أحمد — إسطنبول", "Sultan Ahmed Mosque - Istanbul.jpg", "neverbutterfly", "CC BY 2.0",
+                    "https://commons.wikimedia.org/wiki/File:Sultan_Ahmed_Mosque_-_Istanbul.jpg"},
+            {"المسجد الأقصى — القدس", "Al Aqsa Mosque.jpg", "Sustructu", "CC BY 3.0",
+                    "https://commons.wikimedia.org/wiki/File:Al_Aqsa_Mosque.jpg"},
+            {"الجامع الكبير — جِنيّة، مالي", "Great Mosque of Djenne.jpg", "Brittany Danisch", "CC BY 2.0",
+                    "https://commons.wikimedia.org/wiki/File:Great_Mosque_of_Djenne.jpg"},
+            {"الجامع الكبير — سامراء، العراق", "Great Mosque of Samarra.jpg", "Izzedine", "CC BY 3.0",
+                    "https://commons.wikimedia.org/wiki/File:Great_Mosque_of_Samarra.jpg"}
+    };
 
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final ExecutorService imageIo = Executors.newFixedThreadPool(3);
@@ -126,9 +142,34 @@ public class MainActivity extends Activity {
     private int activeEpisodeIndex = -1;
     private boolean playerControlsVisible;
     private boolean closeDialogShowing;
+    private boolean adhanShowing;
+    private boolean awaitingAdhanResume;
+    private boolean adhanPromptShowing;
+    private boolean adhanReceiverRegistered;
+    private final boolean[] mosqueDownloadsQueued = new boolean[MOSQUE_SCENES.length];
+    private int adhanSceneIndex;
+    private int savedSystemUiVisibility;
+    private String activePrayerName = "الصلاة";
+    private FrameLayout adhanOverlay;
+    private ImageView adhanImage;
+    private TextView adhanPrayerLabel;
+    private TextView adhanMosqueLabel;
+    private TextView adhanPhotoCredit;
+    private final Runnable nextAdhanSceneTask = this::showNextAdhanScene;
+    private final BroadcastReceiver prayerUiReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (intent == null) return;
+            if (PrayerAlarmReceiver.ACTION_ADHAN_STARTED.equals(intent.getAction())) {
+                showPrayerAdhan(intent.getStringExtra("prayer_name"));
+            } else if (PrayerAlarmReceiver.ACTION_ADHAN_FINISHED.equals(intent.getAction())) {
+                hidePrayerAdhan();
+            }
+        }
+    };
     private LinearLayout appRoot;
     private GridView posterGrid;
     private ListView categoryList;
+    private CategoryAdapter categoryAdapter;
     private TextView resultSummary;
     private EditText searchInput;
     private PosterAdapter posterAdapter;
@@ -155,6 +196,7 @@ public class MainActivity extends Activity {
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         vault = new CredentialVault(this);
         appPrefs = getSharedPreferences("iroottv", MODE_PRIVATE);
+        if (appPrefs.getBoolean("prayer_alerts_enabled", false)) preloadMosqueImages();
         wideLayout = getResources().getConfiguration().screenWidthDp >= 850;
         player = new ExoPlayer.Builder(this).build();
         playerView = new PlayerView(this);
@@ -515,10 +557,11 @@ public class MainActivity extends Activity {
         if (wideLayout) {
             categoryList = new ListView(this);
             categoryList.setId(View.generateViewId());
-            categoryList.setDivider(null); categoryList.setSelector(categorySelector());
+            categoryList.setDivider(new android.graphics.drawable.ColorDrawable(0xFF3A2A58));
+            categoryList.setDividerHeight(dp(1)); categoryList.setSelector(categorySelector());
             categoryList.setFocusable(true); categoryList.setItemsCanFocus(false);
             categoryList.setBackground(rounded(PANEL, 18));
-            LinearLayout.LayoutParams catp = new LinearLayout.LayoutParams(dp(285), -1);
+            LinearLayout.LayoutParams catp = new LinearLayout.LayoutParams(dp(148), -1);
             catp.rightMargin = dp(16); body.addView(categoryList, catp);
             posterGrid = makePosterGrid();
             posterGrid.setId(View.generateViewId());
@@ -567,6 +610,7 @@ public class MainActivity extends Activity {
         grid.setSelector(android.R.color.transparent);
         grid.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         grid.setFocusable(true); grid.setFocusableInTouchMode(false);
+        grid.setItemsCanFocus(true);
         posterAdapter = new PosterAdapter(this);
         grid.setAdapter(posterAdapter);
         grid.setOnItemClickListener((parent, view, position, id) -> selectEntry(visibleEntries.get(position)));
@@ -596,17 +640,11 @@ public class MainActivity extends Activity {
         List<String> names = new ArrayList<>();
         names.add("كل التصنيفات");
         for (MediaCatalog.Category c : categoriesForSection()) names.add(c.name);
-        categoryList.setAdapter(new CategoryAdapter(this, names));
+        categoryAdapter = new CategoryAdapter(this, names);
+        categoryList.setAdapter(categoryAdapter);
         categoryList.setOnItemClickListener((parent, view, position, id) -> {
             selectedCategory = position == 0 ? "all" : categoriesForSection().get(position - 1).id;
             filterEntries();
-        });
-        categoryList.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                selectedCategory = position == 0 ? "all" : categoriesForSection().get(position - 1).id;
-                filterEntries();
-            }
-            @Override public void onNothingSelected(AdapterView<?> parent) { }
         });
         int selected = 0;
         for (int i = 0; i < categoriesForSection().size(); i++) {
@@ -655,6 +693,7 @@ public class MainActivity extends Activity {
             visibleEntries.add(e);
         }
         if (posterAdapter != null) posterAdapter.notifyDataSetChanged();
+        if (categoryAdapter != null) categoryAdapter.notifyDataSetChanged();
         if (resultSummary != null) resultSummary.setText(visibleEntries.size() + " عنصر");
     }
 
@@ -823,6 +862,7 @@ public class MainActivity extends Activity {
                 .putString("prayer_city", city).putInt("prayer_method", method)
                 .putBoolean("prayer_setup_complete", true).putBoolean("prayer_alerts_enabled", alerts).apply();
         if (alerts) {
+            preloadMosqueImages();
             requestNotificationPermissionIfNeeded();
             promptForExactAlarmAccess();
             syncPrayerTimes(true);
@@ -858,6 +898,242 @@ public class MainActivity extends Activity {
                 + "العصر  " + appPrefs.getString("prayer_asr", "—") + "\n"
                 + "المغرب  " + appPrefs.getString("prayer_maghrib", "—") + "     "
                 + "العشاء  " + appPrefs.getString("prayer_isha", "—");
+    }
+
+    private void preloadMosqueImages() {
+        for (int i = 0; i < MOSQUE_SCENES.length; i++) requestMosqueImage(i);
+    }
+
+    private File mosqueImageFile(int index) {
+        File directory = new File(getFilesDir(), "adhan_mosques");
+        if (!directory.exists()) directory.mkdirs();
+        return new File(directory, "mosque_" + index + ".jpg");
+    }
+
+    private void requestMosqueImage(int index) {
+        if (index < 0 || index >= MOSQUE_SCENES.length) return;
+        File target = mosqueImageFile(index);
+        if (target.exists() && target.length() > 20_000) return;
+        synchronized (mosqueDownloadsQueued) {
+            if (mosqueDownloadsQueued[index]) return;
+            mosqueDownloadsQueued[index] = true;
+        }
+        imageIo.execute(() -> {
+            File temporary = new File(target.getParentFile(), target.getName() + ".part");
+            HttpURLConnection connection = null;
+            boolean saved = false;
+            try {
+                String title = Uri.encode(MOSQUE_SCENES[index][1].replace(' ', '_'));
+                URL url = new URL("https://commons.wikimedia.org/wiki/Special:FilePath/" + title + "?width=1600");
+                connection = (HttpURLConnection) url.openConnection();
+                connection.setConnectTimeout(12000);
+                connection.setReadTimeout(18000);
+                connection.setInstanceFollowRedirects(true);
+                connection.setRequestProperty("User-Agent", "i-root-tv/0.10 AndroidTV (mosque photo cache)");
+                int status = connection.getResponseCode();
+                if (status < 200 || status >= 300) throw new IllegalStateException("Photo request failed: " + status);
+                String contentType = connection.getContentType();
+                if (contentType != null && !contentType.toLowerCase(Locale.ROOT).startsWith("image/"))
+                    throw new IllegalStateException("Photo server returned non-image content");
+                try (InputStream input = connection.getInputStream(); FileOutputStream output = new FileOutputStream(temporary)) {
+                    byte[] buffer = new byte[16 * 1024];
+                    int read;
+                    long total = 0;
+                    while ((read = input.read(buffer)) != -1) {
+                        total += read;
+                        if (total > 8L * 1024 * 1024) throw new IllegalStateException("Photo exceeds size limit");
+                        output.write(buffer, 0, read);
+                    }
+                    output.flush();
+                }
+                if (temporary.length() > 20_000) {
+                    if (target.exists()) target.delete();
+                    saved = temporary.renameTo(target);
+                }
+            } catch (Exception ignored) {
+                temporary.delete();
+            } finally {
+                if (connection != null) connection.disconnect();
+                synchronized (mosqueDownloadsQueued) { mosqueDownloadsQueued[index] = false; }
+            }
+            if (saved) runOnUiThread(() -> {
+                if (adhanShowing && adhanSceneIndex == index) loadAdhanSceneImage(index);
+            });
+        });
+    }
+
+    private Bitmap decodeMosqueImage(File file) {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
+        BitmapFactory.Options decode = new BitmapFactory.Options();
+        decode.inSampleSize = Math.max(1, Math.min(bounds.outWidth / 1920, bounds.outHeight / 1080));
+        return BitmapFactory.decodeFile(file.getAbsolutePath(), decode);
+    }
+
+    private void showPrayerAdhan(String prayer) {
+        if (!"player".equals(currentScreen) || playerScreen == null) return;
+        activePrayerName = prayer == null || prayer.trim().isEmpty() ? "الصلاة" : prayer;
+        if (adhanShowing) {
+            if (adhanPrayerLabel != null) adhanPrayerLabel.setText("حان الآن وقت صلاة " + activePrayerName);
+            return;
+        }
+        player.pause();
+        hidePlayerControls();
+        adhanShowing = true;
+        adhanPromptShowing = false;
+        adhanSceneIndex = 0;
+        View decor = getWindow().getDecorView();
+        savedSystemUiVisibility = decor.getSystemUiVisibility();
+        decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+
+        adhanOverlay = new FrameLayout(this);
+        adhanOverlay.setBackgroundColor(Color.BLACK);
+        adhanOverlay.setFocusable(true);
+        adhanOverlay.setClickable(true);
+        adhanOverlay.setOnClickListener(v -> showStopAdhanConfirmation());
+        adhanImage = new ImageView(this);
+        adhanImage.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        adhanImage.setBackground(tileGradient(PURPLE, true));
+        adhanOverlay.addView(adhanImage, new FrameLayout.LayoutParams(-1, -1));
+        View scrim = new View(this);
+        GradientDrawable fade = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xAA090511, 0x16090511, 0x1A090511, 0xE6090511});
+        scrim.setBackground(fade);
+        adhanOverlay.addView(scrim, new FrameLayout.LayoutParams(-1, -1));
+
+        LinearLayout heading = new LinearLayout(this);
+        heading.setOrientation(LinearLayout.VERTICAL);
+        heading.setGravity(Gravity.CENTER);
+        heading.setPadding(dp(24), dp(10), dp(24), dp(10));
+        ImageView mark = logo(38);
+        heading.addView(mark, new LinearLayout.LayoutParams(dp(46), dp(46)));
+        TextView now = text("حان الآن وقت الأذان", 17, MUTED, true);
+        now.setGravity(Gravity.CENTER);
+        heading.addView(now, new LinearLayout.LayoutParams(-1, dp(34)));
+        adhanPrayerLabel = text("صلاة " + activePrayerName, 34, Color.WHITE, true);
+        adhanPrayerLabel.setGravity(Gravity.CENTER);
+        heading.addView(adhanPrayerLabel, new LinearLayout.LayoutParams(-1, dp(54)));
+        FrameLayout.LayoutParams headingParams = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        headingParams.setMargins(dp(24), dp(22), dp(24), 0);
+        adhanOverlay.addView(heading, headingParams);
+
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.VERTICAL);
+        footer.setGravity(Gravity.CENTER);
+        footer.setPadding(dp(16), dp(10), dp(16), dp(10));
+        TextView mosque = text("", 26, Color.WHITE, true);
+        mosque.setGravity(Gravity.CENTER);
+        mosque.setMaxLines(2);
+        mosque.setPadding(dp(24), dp(12), dp(24), dp(12));
+        mosque.setBackground(outlined(0xE218102D, MINT, 2));
+        mosque.setElevation(dp(12));
+        footer.addView(mosque, new LinearLayout.LayoutParams(-2, -2));
+        adhanMosqueLabel = mosque;
+        adhanPhotoCredit = text("", 10, 0xFFE2D9EF, false);
+        adhanPhotoCredit.setGravity(Gravity.CENTER);
+        adhanPhotoCredit.setPadding(dp(10), dp(4), dp(10), 0);
+        adhanPhotoCredit.setClickable(true);
+        adhanPhotoCredit.setOnClickListener(v -> openCurrentMosqueSource());
+        footer.addView(adhanPhotoCredit, new LinearLayout.LayoutParams(-1, dp(24)));
+        TextView hint = text("OK / لمس الشاشة: خيارات الأذان", 11, MUTED, false);
+        hint.setGravity(Gravity.CENTER);
+        footer.addView(hint, new LinearLayout.LayoutParams(-1, dp(25)));
+        FrameLayout.LayoutParams footerParams = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        footerParams.setMargins(dp(20), 0, dp(20), dp(18));
+        adhanOverlay.addView(footer, footerParams);
+
+        playerScreen.addView(adhanOverlay, new FrameLayout.LayoutParams(-1, -1));
+        adhanOverlay.bringToFront();
+        adhanOverlay.requestFocus();
+        showAdhanScene(0);
+        playerUiHandler.removeCallbacks(nextAdhanSceneTask);
+        playerUiHandler.postDelayed(nextAdhanSceneTask, 7000);
+    }
+
+    private void showNextAdhanScene() {
+        if (!adhanShowing) return;
+        showAdhanScene((adhanSceneIndex + 1) % MOSQUE_SCENES.length);
+        playerUiHandler.postDelayed(nextAdhanSceneTask, 7000);
+    }
+
+    private void showAdhanScene(int index) {
+        if (!adhanShowing || adhanImage == null) return;
+        adhanSceneIndex = Math.max(0, Math.min(index, MOSQUE_SCENES.length - 1));
+        String[] scene = MOSQUE_SCENES[adhanSceneIndex];
+        adhanMosqueLabel.setText(scene[0]);
+        adhanPhotoCredit.setText("الصورة: " + scene[2] + " • " + scene[3] + " — المصدر");
+        adhanImage.setImageDrawable(null);
+        adhanImage.setAlpha(0.35f);
+        loadAdhanSceneImage(adhanSceneIndex);
+        requestMosqueImage(adhanSceneIndex);
+    }
+
+    private void loadAdhanSceneImage(int index) {
+        if (!adhanShowing || adhanImage == null) return;
+        File file = mosqueImageFile(index);
+        if (!file.exists()) return;
+        imageIo.execute(() -> {
+            Bitmap bitmap = decodeMosqueImage(file);
+            if (bitmap == null) return;
+            runOnUiThread(() -> {
+                if (adhanShowing && adhanSceneIndex == index && adhanImage != null) {
+                    adhanImage.setImageBitmap(bitmap);
+                    adhanImage.animate().alpha(1f).setDuration(450).start();
+                }
+            });
+        });
+    }
+
+    private void openCurrentMosqueSource() {
+        if (adhanSceneIndex < 0 || adhanSceneIndex >= MOSQUE_SCENES.length) return;
+        try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(MOSQUE_SCENES[adhanSceneIndex][4]))); }
+        catch (Exception ignored) { toast("تعذر فتح صفحة مصدر الصورة"); }
+    }
+
+    private void showStopAdhanConfirmation() {
+        if (!adhanShowing || adhanPromptShowing) return;
+        adhanPromptShowing = true;
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("إيقاف الأذان؟")
+                .setMessage("هل تريد إيقاف أذان صلاة " + activePrayerName + "؟")
+                .setNegativeButton("لا", null)
+                .setPositiveButton("نعم، أوقف الأذان", (d, which) -> {
+                    Intent stop = new Intent(this, PrayerAudioService.class).setAction(PrayerAlarmReceiver.ACTION_STOP_ADHAN);
+                    try { startService(stop); } catch (RuntimeException ignored) { stopService(stop); }
+                    hidePrayerAdhan();
+                }).create();
+        dialog.setOnShowListener(d -> {
+            Button no = dialog.getButton(AlertDialog.BUTTON_NEGATIVE);
+            if (no != null) no.requestFocus();
+        });
+        dialog.setOnDismissListener(d -> adhanPromptShowing = false);
+        dialog.show();
+    }
+
+    private void hidePrayerAdhan() {
+        if (!adhanShowing) return;
+        adhanShowing = false;
+        adhanPromptShowing = false;
+        playerUiHandler.removeCallbacks(nextAdhanSceneTask);
+        if (adhanOverlay != null && adhanOverlay.getParent() instanceof ViewGroup)
+            ((ViewGroup) adhanOverlay.getParent()).removeView(adhanOverlay);
+        adhanOverlay = null;
+        adhanImage = null;
+        adhanPrayerLabel = null;
+        adhanMosqueLabel = null;
+        adhanPhotoCredit = null;
+        getWindow().getDecorView().setSystemUiVisibility(savedSystemUiVisibility);
+        if ("player".equals(currentScreen) && playerView != null) {
+            awaitingAdhanResume = true;
+            playerView.requestFocus();
+        }
     }
 
     private int indexOf(String[] values, String target) {
@@ -928,6 +1204,26 @@ public class MainActivity extends Activity {
         }
     }
 
+    @Override protected void onStart() {
+        super.onStart();
+        if (adhanReceiverRegistered) return;
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(PrayerAlarmReceiver.ACTION_ADHAN_STARTED);
+        filter.addAction(PrayerAlarmReceiver.ACTION_ADHAN_FINISHED);
+        if (Build.VERSION.SDK_INT >= 33)
+            registerReceiver(prayerUiReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(prayerUiReceiver, filter);
+        adhanReceiverRegistered = true;
+    }
+
+    @Override protected void onStop() {
+        if (adhanReceiverRegistered) {
+            unregisterReceiver(prayerUiReceiver);
+            adhanReceiverRegistered = false;
+        }
+        super.onStop();
+    }
+
     // SETTINGS --------------------------------------------------------------
     private void showSettings() {
         if (!"settings".equals(currentScreen)) settingsReturnScreen = currentScreen;
@@ -961,7 +1257,7 @@ public class MainActivity extends Activity {
         addSettingCard(cards, "☆", "إدارة المفضلة", appPrefs.getStringSet("favorites", new HashSet<>()).size() + " عنصر", MINT, this::clearFavorites);
         addSettingCard(cards, "♙", "الحساب", "تغيير بيانات الاشتراك", BLUE, this::changeAccount);
         addSettingCard(cards, "◷", "مواقيت الصلاة", appPrefs.getString("prayer_city", "اختر المدينة"), PURPLE, () -> showPrayerSettings(false));
-        addSettingCard(cards, "i", "عن التطبيق", "i-root tv  •  0.9.0", PURPLE, this::about);
+        addSettingCard(cards, "i", "عن التطبيق", "i-root tv  •  0.10.0", PURPLE, this::about);
         setContentView(appRoot);
         if (cards.getChildCount() > 0) cards.getChildAt(0).requestFocus();
     }
@@ -1060,13 +1356,20 @@ public class MainActivity extends Activity {
             playerView.requestFocus();
             playerView.setClickable(true);
             playerView.setOnTouchListener((view, event) -> {
-                if (event.getAction() == MotionEvent.ACTION_UP) showPlayerControls(false);
+                if (event.getAction() == MotionEvent.ACTION_UP) {
+                    if (awaitingAdhanResume && player != null) {
+                        awaitingAdhanResume = false;
+                        player.play();
+                    }
+                    showPlayerControls(false);
+                }
                 return false;
             });
         }
 
         currentTitle = title;
         currentUrl = url;
+        awaitingAdhanResume = false;
         currentScreen = "player";
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         try {
@@ -1340,7 +1643,8 @@ public class MainActivity extends Activity {
                 return false;
             });
             FrameLayout posterFrame = new FrameLayout(context);
-            int posterHeight = wideLayout ? dp(228) : dp(185);
+            card.setId(View.generateViewId());
+            int posterHeight = wideLayout ? dp(112) : dp(185);
             card.addView(posterFrame, new LinearLayout.LayoutParams(-1, posterHeight));
             ImageView image = new ImageView(context);
             image.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -1353,22 +1657,24 @@ public class MainActivity extends Activity {
 
             Button favorite = iconButton(isFavorite(entry) ? "★" : "☆", "المفضلة");
             favorite.setTextColor(isFavorite(entry) ? MINT : Color.WHITE);
-            // The poster card owns D-pad focus; the star remains clickable by touch,
-            // but must not intercept remote navigation away from the category panel.
-            favorite.setFocusable(false);
+            favorite.setTag("favorite_toggle");
+            favorite.setId(View.generateViewId());
+            favorite.setFocusable(true);
             favorite.setFocusableInTouchMode(false);
-            FrameLayout.LayoutParams fp = new FrameLayout.LayoutParams(dp(48), dp(44), Gravity.TOP | Gravity.RIGHT);
+            card.setNextFocusDownId(favorite.getId());
+            favorite.setNextFocusUpId(card.getId());
+            FrameLayout.LayoutParams fp = new FrameLayout.LayoutParams(dp(42), dp(40), Gravity.TOP | Gravity.RIGHT);
             fp.setMargins(0, dp(5), dp(5), 0); posterFrame.addView(favorite, fp);
-            favorite.setOnClickListener(v -> { toggleFavorite(entry); });
+            favorite.setOnClickListener(v -> toggleFavorite(entry, favorite));
 
-            TextView name = text(entry.name, wideLayout ? 14 : 13, Color.WHITE, true);
+            TextView name = text(entry.name, wideLayout ? 12 : 13, Color.WHITE, true);
             name.setMaxLines(2); name.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            name.setPadding(dp(9), dp(5), dp(9), dp(1));
-            card.addView(name, new LinearLayout.LayoutParams(-1, dp(48)));
+            name.setPadding(dp(8), dp(3), dp(8), 0);
+            card.addView(name, new LinearLayout.LayoutParams(-1, dp(wideLayout ? 34 : 48)));
             TextView meta = text(entry.kind.equals(MediaCatalog.SERIES) ? "مسلسل" : entry.kind.equals(MediaCatalog.MOVIE) ? "فيلم" : "مباشر",
                     11, MUTED, false);
-            meta.setPadding(dp(9), 0, dp(9), dp(6));
-            card.addView(meta, new LinearLayout.LayoutParams(-1, dp(25)));
+            meta.setPadding(dp(8), 0, dp(8), dp(3));
+            card.addView(meta, new LinearLayout.LayoutParams(-1, dp(wideLayout ? 19 : 25)));
             card.setOnFocusChangeListener((v, focused) -> {
                 card.setBackground(focused ? outlined(TILE, Color.WHITE, 3) : rounded(TILE, 15));
                 card.animate().scaleX(focused ? 1.035f : 1f).scaleY(focused ? 1.035f : 1f).setDuration(120).start();
@@ -1390,7 +1696,7 @@ public class MainActivity extends Activity {
                 connection = (HttpURLConnection) new URL(address).openConnection();
                 connection.setConnectTimeout(10000); connection.setReadTimeout(12000);
                 connection.setInstanceFollowRedirects(true);
-                connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android TV) i-root-tv/0.9.0");
+                connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android TV) i-root-tv/0.10.0");
                 connection.setRequestProperty("Accept", "image/avif,image/webp,image/*,*/*;q=0.8");
                 int status = connection.getResponseCode();
                 if (status >= 200 && status < 300) {
@@ -1436,13 +1742,15 @@ public class MainActivity extends Activity {
         return appPrefs.getStringSet("favorites", new HashSet<>()).contains(favoriteKey(entry));
     }
 
-    private void toggleFavorite(MediaCatalog.Entry entry) {
+    private void toggleFavorite(MediaCatalog.Entry entry, Button favoriteButton) {
         Set<String> favorites = new HashSet<>(appPrefs.getStringSet("favorites", new HashSet<>()));
         String key = favoriteKey(entry);
         if (!favorites.add(key)) favorites.remove(key);
         appPrefs.edit().putStringSet("favorites", favorites).apply();
+        boolean isSaved = favorites.contains(key);
+        favoriteButton.setText(isSaved ? "★" : "☆");
+        favoriteButton.setTextColor(isSaved ? MINT : Color.WHITE);
         if ("favorites".equals(currentSection)) filterEntries();
-        else if (posterAdapter != null) posterAdapter.notifyDataSetChanged();
     }
 
     private String favoriteKey(MediaCatalog.Entry entry) { return entry.kind + ":" + entry.id; }
@@ -1455,11 +1763,33 @@ public class MainActivity extends Activity {
         @Override public Object getItem(int position) { return names.get(position); }
         @Override public long getItemId(int position) { return position; }
         @Override public View getView(int position, View convertView, ViewGroup parent) {
-            TextView row = text(names.get(position), 14, Color.WHITE, position == 0);
-            row.setPadding(dp(16), dp(10), dp(10), dp(10)); row.setMinHeight(dp(48));
-            row.setFocusable(false); row.setBackgroundColor(Color.TRANSPARENT);
+            LinearLayout row = new LinearLayout(context);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+            row.setPadding(dp(9), dp(3), dp(7), dp(3));
+            TextView label = text(names.get(position), 12, Color.WHITE, position == 0);
+            label.setSingleLine(true);
+            label.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            row.addView(label, new LinearLayout.LayoutParams(0, dp(38), 1));
+            int count = position == 0 ? allSectionEntries.size() : countItemsInCategory(position - 1);
+            TextView total = text(String.valueOf(count), 10, MINT, true);
+            total.setGravity(Gravity.CENTER);
+            row.addView(total, new LinearLayout.LayoutParams(dp(28), dp(34)));
+            row.setMinimumHeight(dp(42));
+            row.setFocusable(false);
+            row.setBackgroundColor(Color.TRANSPARENT);
             return row;
         }
+    }
+
+    private int countItemsInCategory(int categoryIndex) {
+        List<MediaCatalog.Category> categories = categoriesForSection();
+        if (categoryIndex < 0 || categoryIndex >= categories.size()) return 0;
+        String id = categories.get(categoryIndex).id;
+        int count = 0;
+        for (MediaCatalog.Entry entry : allSectionEntries) if (id.equals(entry.categoryId)) count++;
+        return count;
     }
 
     // HOME TILE ICON --------------------------------------------------------
@@ -1615,7 +1945,17 @@ public class MainActivity extends Activity {
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
-        if ("content".equals(currentScreen) && posterGrid != null && posterGrid.hasFocus()
+        if (adhanShowing && !adhanPromptShowing) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0
+                    && (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_CENTER
+                    || event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                    || event.getKeyCode() == KeyEvent.KEYCODE_NUMPAD_ENTER))
+                showStopAdhanConfirmation();
+            return true;
+        }
+        View posterFocus = posterGrid == null ? null : posterGrid.findFocus();
+        boolean favoriteHasFocus = posterFocus != null && "favorite_toggle".equals(posterFocus.getTag());
+        if ("content".equals(currentScreen) && posterGrid != null && posterGrid.hasFocus() && !favoriteHasFocus
                 && event.getAction() == KeyEvent.ACTION_UP && event.getRepeatCount() == 0
                 && (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_CENTER
                 || event.getKeyCode() == KeyEvent.KEYCODE_ENTER
@@ -1637,6 +1977,12 @@ public class MainActivity extends Activity {
             if (event.getRepeatCount() == 0
                     && (key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER
                     || key == KeyEvent.KEYCODE_NUMPAD_ENTER)) {
+                if (awaitingAdhanResume) {
+                    awaitingAdhanResume = false;
+                    player.play();
+                    showPlayerControls(false);
+                    return true;
+                }
                 if (!playerControlsVisible || playerView.hasFocus()) {
                     showPlayerControls(true);
                     return true;
@@ -1670,6 +2016,7 @@ public class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
+        if (adhanShowing && !adhanPromptShowing) return;
         if ("player".equals(currentScreen)) { handlePlayerBack(); return; }
         if ("prayerSettings".equals(currentScreen)) {
             if (initialPrayerSetup) { initialPrayerSetup = false; showHome(vault.load()); }
@@ -1693,6 +2040,8 @@ public class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         playerUiHandler.removeCallbacks(hidePlayerControlsTask);
+        playerUiHandler.removeCallbacks(nextAdhanSceneTask);
+        if (adhanShowing) hidePrayerAdhan();
         if (player != null) player.release();
         io.shutdownNow(); imageIo.shutdownNow();
         super.onDestroy();
