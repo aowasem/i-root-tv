@@ -156,14 +156,6 @@ public class MainActivity extends Activity {
             playerUiHandler.postDelayed(this, 500);
         }
     };
-    private final Runnable persistPlaybackPositionTask = new Runnable() {
-        @Override public void run() {
-            if ("player".equals(currentScreen)) {
-                persistPlaybackPosition();
-                playerUiHandler.postDelayed(this, 5_000);
-            }
-        }
-    };
     private final List<MediaCatalog.Episode> activeEpisodes = new ArrayList<>();
     private String activeSeriesTitle = "";
     private int activeEpisodeIndex = -1;
@@ -220,6 +212,8 @@ public class MainActivity extends Activity {
     private String searchQuery = "";
     private String currentTitle = "";
     private String currentUrl = "";
+    private String pendingResumeUrl = "";
+    private long pendingResumePositionMs;
     private String settingsReturnScreen = "home";
     private boolean connecting;
     private boolean wideLayout;
@@ -249,6 +243,25 @@ public class MainActivity extends Activity {
             }
             @Override public void onPlaybackStateChanged(int playbackState) {
                 updatePlayPauseButton();
+                if (playbackState == Player.STATE_READY && pendingResumePositionMs > 0) {
+                    String resumeUrl = pendingResumeUrl;
+                    long resumePosition = pendingResumePositionMs;
+                    pendingResumeUrl = "";
+                    pendingResumePositionMs = 0;
+                    if (resumeUrl.equals(currentUrl)) {
+                        long duration = player.getDuration();
+                        if (player.isCurrentMediaItemSeekable()
+                                && duration > 0 && duration != androidx.media3.common.C.TIME_UNSET
+                                && resumePosition < duration - 5_000) {
+                            player.seekTo(resumePosition);
+                            toast("استكمال المشاهدة من " + formatPlaybackTime(resumePosition));
+                        } else {
+                            clearSavedPlaybackPosition(resumeUrl);
+                            toast("تعذر استكمال الموضع؛ سيبدأ التشغيل من البداية.");
+                        }
+                        player.play();
+                    }
+                }
                 if (playbackState == Player.STATE_ENDED) clearSavedPlaybackPosition(currentUrl);
             }
             @Override public void onPlayerError(PlaybackException error) {
@@ -2034,10 +2047,12 @@ public class MainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         long resumePosition = savedPlaybackPosition(url);
         try {
-            // Apply the saved VOD position before preparing, so playback resumes immediately.
-            player.setMediaItem(MediaItem.fromUri(url), resumePosition);
+            pendingResumePositionMs = resumePosition;
+            pendingResumeUrl = resumePosition > 0 ? url : "";
+            if (resumePosition > 0) player.pause();
+            else player.play();
+            player.setMediaItem(MediaItem.fromUri(url));
             player.prepare();
-            player.play();
         } catch (RuntimeException error) {
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             currentScreen = alreadyOnPlayer ? "player" : previousScreen;
@@ -2048,10 +2063,6 @@ public class MainActivity extends Activity {
         updateEpisodeButtons();
         updatePlayPauseButton();
         showPlayerControls(false);
-        playerUiHandler.removeCallbacks(persistPlaybackPositionTask);
-        playerUiHandler.postDelayed(persistPlaybackPositionTask, 5_000);
-        if (resumePosition > 0)
-            toast("استكمال المشاهدة من " + formatPlaybackTime(resumePosition));
         return true;
     }
 
@@ -2312,7 +2323,6 @@ public class MainActivity extends Activity {
         persistPlaybackPosition();
         playerUiHandler.removeCallbacks(hidePlayerControlsTask);
         playerUiHandler.removeCallbacks(updatePlaybackProgressTask);
-        playerUiHandler.removeCallbacks(persistPlaybackPositionTask);
         player.pause(); player.clearMediaItems();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         playerControlsVisible = false;
