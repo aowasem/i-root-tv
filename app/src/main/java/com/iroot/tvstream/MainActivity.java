@@ -660,7 +660,7 @@ public class MainActivity extends Activity {
                     && (keyCode == KeyEvent.KEYCODE_DPAD_CENTER
                     || keyCode == KeyEvent.KEYCODE_ENTER
                     || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)) {
-                int selected = grid.getSelectedItemPosition();
+                int selected = focusedPosterPosition(grid);
                 if (selected >= 0 && selected < visibleEntries.size()) {
                     selectEntry(visibleEntries.get(selected));
                     return true;
@@ -2609,14 +2609,24 @@ public class MainActivity extends Activity {
         return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
     }
 
+    private int focusedPosterPosition(GridView grid) {
+        if (grid == null) return -1;
+        View focused = grid.findFocus();
+        while (focused != null && focused != grid) {
+            int position = grid.getPositionForView(focused);
+            if (position >= 0 && position < visibleEntries.size()) return position;
+            if (!(focused.getParent() instanceof View)) break;
+            focused = (View) focused.getParent();
+        }
+        int selected = grid.getSelectedItemPosition();
+        return selected >= 0 && selected < visibleEntries.size() ? selected : -1;
+    }
+
     private boolean movePosterGridByRow(int direction) {
         if (posterGrid == null || visibleEntries.isEmpty()) return false;
         View focused = posterGrid.findFocus();
         if (focused != null && "favorite_toggle".equals(focused.getTag())) return false;
-        int position = posterGrid.getSelectedItemPosition();
-        if (position < 0 || position >= visibleEntries.size()) {
-            if (focused != null) position = posterGrid.getPositionForView(focused);
-        }
+        int position = focusedPosterPosition(posterGrid);
         if (position < 0 || position >= visibleEntries.size()) return false;
         int columns = Math.max(1, posterGrid.getNumColumns());
         int target = position + direction * columns;
@@ -2642,8 +2652,14 @@ public class MainActivity extends Activity {
         if (posterGrid == null || visibleEntries.isEmpty()) return false;
         int position = Math.max(0, Math.min(requestedPosition, visibleEntries.size() - 1));
         posterGrid.setSelection(position);
-        posterGrid.requestFocus();
-        posterGrid.post(() -> posterGrid.setSelection(position));
+        posterGrid.smoothScrollToPosition(position);
+        posterGrid.post(() -> {
+            if (posterGrid == null) return;
+            int childIndex = position - posterGrid.getFirstVisiblePosition();
+            View child = childIndex >= 0 ? posterGrid.getChildAt(childIndex) : null;
+            if (child != null && child.isFocusable()) child.requestFocus();
+            else posterGrid.requestFocus();
+        });
         return true;
     }
 
@@ -2667,11 +2683,7 @@ public class MainActivity extends Activity {
                 && event.getAction() == KeyEvent.ACTION_UP && event.getRepeatCount() == 0
                 && (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_CENTER || event.getKeyCode() == KeyEvent.KEYCODE_ENTER
                 || event.getKeyCode() == KeyEvent.KEYCODE_NUMPAD_ENTER)) {
-            int selected = posterGrid.getSelectedItemPosition();
-            if (selected < 0 || selected >= visibleEntries.size()) {
-                View focused = posterGrid.findFocus();
-                if (focused != null) selected = posterGrid.getPositionForView(focused);
-            }
+            int selected = focusedPosterPosition(posterGrid);
             if (selected >= 0 && selected < visibleEntries.size()) {
                 selectEntry(visibleEntries.get(selected));
                 return true;
