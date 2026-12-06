@@ -72,8 +72,6 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -212,8 +210,7 @@ public class MainActivity extends Activity {
     private String searchQuery = "";
     private String currentTitle = "";
     private String currentUrl = "";
-    private String pendingResumeUrl = "";
-    private long pendingResumePositionMs;
+    private boolean consumedPlayerCenterUp;
     private String settingsReturnScreen = "home";
     private boolean connecting;
     private boolean wideLayout;
@@ -229,6 +226,13 @@ public class MainActivity extends Activity {
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         vault = new CredentialVault(this);
         appPrefs = getSharedPreferences("iroottv", MODE_PRIVATE);
+        if (!appPrefs.getBoolean("playback_resume_removed_v1", false)) {
+            android.content.SharedPreferences.Editor cleanup = appPrefs.edit();
+            for (String key : appPrefs.getAll().keySet()) {
+                if (key.startsWith("playback_position_")) cleanup.remove(key);
+            }
+            cleanup.putBoolean("playback_resume_removed_v1", true).apply();
+        }
         if (appPrefs.getBoolean("prayer_alerts_enabled", false)) preloadMosqueImages();
         wideLayout = getResources().getConfiguration().screenWidthDp >= 850;
         player = new ExoPlayer.Builder(this).build();
@@ -243,26 +247,6 @@ public class MainActivity extends Activity {
             }
             @Override public void onPlaybackStateChanged(int playbackState) {
                 updatePlayPauseButton();
-                if (playbackState == Player.STATE_READY && pendingResumePositionMs > 0) {
-                    String resumeUrl = pendingResumeUrl;
-                    long resumePosition = pendingResumePositionMs;
-                    pendingResumeUrl = "";
-                    pendingResumePositionMs = 0;
-                    if (resumeUrl.equals(currentUrl)) {
-                        long duration = player.getDuration();
-                        if (player.isCurrentMediaItemSeekable()
-                                && duration > 0 && duration != androidx.media3.common.C.TIME_UNSET
-                                && resumePosition < duration - 5_000) {
-                            player.seekTo(resumePosition);
-                            toast("استكمال المشاهدة من " + formatPlaybackTime(resumePosition));
-                        } else {
-                            clearSavedPlaybackPosition(resumeUrl);
-                            toast("تعذر استكمال الموضع؛ سيبدأ التشغيل من البداية.");
-                        }
-                        player.play();
-                    }
-                }
-                if (playbackState == Player.STATE_ENDED) clearSavedPlaybackPosition(currentUrl);
             }
             @Override public void onPlayerError(PlaybackException error) {
                 runOnUiThread(() -> {
@@ -759,7 +743,13 @@ public class MainActivity extends Activity {
             if (!query.isEmpty() && !e.name.toLowerCase().contains(query)) continue;
             visibleEntries.add(e);
         }
-        if (posterAdapter != null) posterAdapter.notifyDataSetChanged();
+        if (posterAdapter != null) {
+            posterAdapter.notifyDataSetChanged();
+            if (posterGrid != null) posterGrid.post(() -> {
+                posterGrid.setSelection(0);
+                posterGrid.smoothScrollToPosition(0);
+            });
+        }
         if (categoryAdapter != null) categoryAdapter.notifyDataSetChanged();
         if (resultSummary != null) resultSummary.setText(visibleEntries.size() + " عنصر");
     }
@@ -1888,7 +1878,6 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onStop() {
-        persistPlaybackPosition();
         if (adhanReceiverRegistered) {
             unregisterReceiver(prayerUiReceiver);
             adhanReceiverRegistered = false;
@@ -2012,37 +2001,11 @@ public class MainActivity extends Activity {
 
     // PLAYER ----------------------------------------------------------------
     private boolean play(String url, String title) {
-        long savedPosition = savedPlaybackPosition(url);
-        boolean alreadyOnPlayer = "player".equals(currentScreen);
-        if (!alreadyOnPlayer && savedPosition > 0) {
-            AlertDialog dialog = new AlertDialog.Builder(this)
-                    .setTitle("استكمال المشاهدة؟")
-                    .setMessage("تم حفظ موضع " + formatPlaybackTime(savedPosition)
-                            + ". اختر الاستكمال أو البدء من البداية.")
-                    .setPositiveButton("استكمال", (d, which) -> play(url, title, savedPosition))
-                    .setNegativeButton("ابدأ من البداية", (d, which) -> {
-                        clearSavedPlaybackPosition(url);
-                        play(url, title, 0);
-                    })
-                    .setNeutralButton("إلغاء", null)
-                    .create();
-            dialog.setOnShowListener(d -> {
-                Button restart = dialog.getButton(AlertDialog.BUTTON_NEGATIVE);
-                if (restart != null) restart.requestFocus();
-            });
-            dialog.show();
-            return true;
-        }
-        return play(url, title, alreadyOnPlayer ? savedPosition : 0);
-    }
-
-    private boolean play(String url, String title, long resumePosition) {
         boolean alreadyOnPlayer = "player".equals(currentScreen);
         if (!alreadyOnPlayer) {
             previousScreen = currentScreen;
             ViewGroup oldPlayerParent = (ViewGroup) playerView.getParent();
             if (oldPlayerParent != null) oldPlayerParent.removeView(playerView);
-
             playerScreen = new FrameLayout(this);
             playerScreen.setBackgroundColor(Color.BLACK);
             playerView.setUseController(false);
@@ -2063,67 +2026,25 @@ public class MainActivity extends Activity {
                 return false;
             });
         }
-
-        if (alreadyOnPlayer) persistPlaybackPosition();
         currentTitle = title;
         currentUrl = url;
         awaitingAdhanResume = false;
         currentScreen = "player";
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         try {
-            pendingResumePositionMs = resumePosition;
-            pendingResumeUrl = resumePosition > 0 ? url : "";
-            if (resumePosition > 0) player.pause();
             player.setMediaItem(MediaItem.fromUri(url));
             player.prepare();
-            if (resumePosition <= 0) player.play();
+            player.play();
         } catch (RuntimeException error) {
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             currentScreen = alreadyOnPlayer ? "player" : previousScreen;
             toast("تعذر فتح رابط البث. تحقق من بيانات الاشتراك أو صيغة الملف.");
             return false;
         }
-
         updateEpisodeButtons();
         updatePlayPauseButton();
         showPlayerControls(false);
         return true;
-    }
-
-    private String playbackPositionKey(String url) {
-        if (url == null || url.isEmpty()) return null;
-        try {
-            byte[] digest = MessageDigest.getInstance("SHA-256")
-                    .digest(url.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            StringBuilder key = new StringBuilder("playback_position_");
-            for (byte value : digest) key.append(String.format(Locale.ROOT, "%02x", value & 0xff));
-            return key.toString();
-        } catch (NoSuchAlgorithmException impossible) {
-            return null;
-        }
-    }
-
-    private long savedPlaybackPosition(String url) {
-        String key = playbackPositionKey(url);
-        return key == null || appPrefs == null ? 0 : Math.max(0, appPrefs.getLong(key, 0));
-    }
-
-    private void persistPlaybackPosition() {
-        if (player == null || appPrefs == null || currentUrl == null || currentUrl.isEmpty()
-                || !"player".equals(currentScreen) || player.isCurrentMediaItemLive()
-                || !player.isCurrentMediaItemSeekable()) return;
-        long position = player.getCurrentPosition();
-        long duration = player.getDuration();
-        if (position < 0 || duration <= 0 || duration == androidx.media3.common.C.TIME_UNSET) return;
-        String key = playbackPositionKey(currentUrl);
-        if (key == null) return;
-        if (position >= duration - 5_000) appPrefs.edit().remove(key).apply();
-        else appPrefs.edit().putLong(key, position).apply();
-    }
-
-    private void clearSavedPlaybackPosition(String url) {
-        String key = playbackPositionKey(url);
-        if (key != null && appPrefs != null) appPrefs.edit().remove(key).apply();
     }
 
     private void buildPlayerControls() {
@@ -2208,10 +2129,16 @@ public class MainActivity extends Activity {
             else schedulePlayerControlsHide();
         });
         updateEpisodeButtons();
+        Button[] focusOrder = {previousEpisodeButton, rewindButton, playPauseButton, forwardButton, nextEpisodeButton};
+        for (int i = 0; i < focusOrder.length; i++) {
+            if (i > 0) focusOrder[i].setNextFocusLeftId(focusOrder[i - 1].getId());
+            if (i + 1 < focusOrder.length) focusOrder[i].setNextFocusRightId(focusOrder[i + 1].getId());
+        }
     }
 
     private Button playbackButton(String label, String description) {
         Button button = actionButton(label, TILE);
+        button.setId(View.generateViewId());
         button.setContentDescription(description);
         button.setTextSize(15);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(54), 1);
@@ -2243,7 +2170,11 @@ public class MainActivity extends Activity {
         updateEpisodeButtons();
         updatePlayPauseButton();
         updatePlaybackProgress();
-        if (focusPlayButton && playPauseButton != null) playPauseButton.requestFocus();
+        if (focusPlayButton && playPauseButton != null) {
+            playerControls.post(() -> {
+                if (playerControlsVisible && playPauseButton != null) playPauseButton.requestFocus();
+            });
+        }
         playerUiHandler.removeCallbacks(updatePlaybackProgressTask);
         playerUiHandler.post(updatePlaybackProgressTask);
         schedulePlayerControlsHide();
@@ -2344,7 +2275,6 @@ public class MainActivity extends Activity {
     }
 
     private void closePlayback() {
-        persistPlaybackPosition();
         playerUiHandler.removeCallbacks(hidePlayerControlsTask);
         playerUiHandler.removeCallbacks(updatePlaybackProgressTask);
         player.pause(); player.clearMediaItems();
@@ -2679,6 +2609,35 @@ public class MainActivity extends Activity {
         return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
     }
 
+    private boolean movePosterGridByRow(int direction) {
+        if (posterGrid == null || visibleEntries.isEmpty()) return false;
+        View focused = posterGrid.findFocus();
+        if (focused != null && "favorite_toggle".equals(focused.getTag())) return false;
+        int position = posterGrid.getSelectedItemPosition();
+        if (position < 0 || position >= visibleEntries.size()) {
+            if (focused != null) position = posterGrid.getPositionForView(focused);
+        }
+        if (position < 0 || position >= visibleEntries.size()) return false;
+        int columns = Math.max(1, posterGrid.getNumColumns());
+        int target = position + direction * columns;
+        if (direction > 0 && target >= visibleEntries.size()) {
+            int rows = (visibleEntries.size() + columns - 1) / columns;
+            if (position / columns + 1 >= rows) return false;
+            target = visibleEntries.size() - 1;
+        }
+        if (target < 0 || target >= visibleEntries.size()) return false;
+        final int targetPosition = target;
+        posterGrid.setSelection(targetPosition);
+        posterGrid.smoothScrollToPosition(targetPosition);
+        posterGrid.post(() -> {
+            if (posterGrid == null) return;
+            int index = targetPosition - posterGrid.getFirstVisiblePosition();
+            View child = index >= 0 ? posterGrid.getChildAt(index) : null;
+            if (child != null && child.isFocusable()) child.requestFocus();
+        });
+        return true;
+    }
+
     private boolean focusPosterAt(int requestedPosition) {
         if (posterGrid == null || visibleEntries.isEmpty()) return false;
         int position = Math.max(0, Math.min(requestedPosition, visibleEntries.size() - 1));
@@ -2699,10 +2658,14 @@ public class MainActivity extends Activity {
         }
         View posterFocus = posterGrid == null ? null : posterGrid.findFocus();
         boolean favoriteHasFocus = posterFocus != null && "favorite_toggle".equals(posterFocus.getTag());
+        if ("content".equals(currentScreen) && posterGrid != null && posterGrid.hasFocus()
+                && !favoriteHasFocus && event.getAction() == KeyEvent.ACTION_DOWN
+                && (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_UP || event.getKeyCode() == KeyEvent.KEYCODE_DPAD_DOWN)) {
+            if (movePosterGridByRow(event.getKeyCode() == KeyEvent.KEYCODE_DPAD_DOWN ? 1 : -1)) return true;
+        }
         if ("content".equals(currentScreen) && posterGrid != null && posterGrid.hasFocus() && !favoriteHasFocus
                 && event.getAction() == KeyEvent.ACTION_UP && event.getRepeatCount() == 0
-                && (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_CENTER
-                || event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                && (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_CENTER || event.getKeyCode() == KeyEvent.KEYCODE_ENTER
                 || event.getKeyCode() == KeyEvent.KEYCODE_NUMPAD_ENTER)) {
             int selected = posterGrid.getSelectedItemPosition();
             if (selected < 0 || selected >= visibleEntries.size()) {
@@ -2714,51 +2677,72 @@ public class MainActivity extends Activity {
                 return true;
             }
         }
-        if ("player".equals(currentScreen) && !closeDialogShowing
-                && event.getAction() == KeyEvent.ACTION_DOWN) {
+        if ("player".equals(currentScreen) && !closeDialogShowing) {
             int key = event.getKeyCode();
-            if (key == KeyEvent.KEYCODE_BACK || key == KeyEvent.KEYCODE_ESCAPE) return handlePlayerBack();
-            if (playerControlsVisible && playbackSeekBar != null && playbackSeekBar.hasFocus()
-                    && (key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT)
-                    && player != null && player.isCurrentMediaItemSeekable()) {
-                long duration = player.getDuration();
-                if (duration > 0 && duration != androidx.media3.common.C.TIME_UNSET) {
-                    long step = Math.max(10_000L, duration / 20L);
-                    long direction = key == KeyEvent.KEYCODE_DPAD_RIGHT ? 1L : -1L;
-                    long target = Math.max(0L, Math.min(duration,
-                            player.getCurrentPosition() + direction * step));
-                    player.seekTo(target);
-                    updatePlaybackProgress();
+            boolean center = key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER
+                    || key == KeyEvent.KEYCODE_NUMPAD_ENTER;
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                if (key == KeyEvent.KEYCODE_BACK || key == KeyEvent.KEYCODE_ESCAPE) return handlePlayerBack();
+                if (playerControlsVisible && playbackSeekBar != null && playbackSeekBar.hasFocus()
+                        && (key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT)
+                        && player != null && player.isCurrentMediaItemSeekable()) {
+                    long duration = player.getDuration();
+                    if (duration > 0 && duration != androidx.media3.common.C.TIME_UNSET) {
+                        long step = Math.max(10_000L, duration / 20L);
+                        long delta = key == KeyEvent.KEYCODE_DPAD_RIGHT ? step : -step;
+                        player.seekTo(Math.max(0L, Math.min(duration, player.getCurrentPosition() + delta)));
+                        updatePlaybackProgress();
+                        schedulePlayerControlsHide();
+                        return true;
+                    }
+                }
+                if (center && event.getRepeatCount() == 0) {
+                    if (awaitingAdhanResume) {
+                        awaitingAdhanResume = false;
+                        player.play();
+                        showPlayerControls(false);
+                        consumedPlayerCenterUp = true;
+                        return true;
+                    }
+                    if (!playerControlsVisible || playerView.hasFocus()) {
+                        consumedPlayerCenterUp = true;
+                        showPlayerControls(true);
+                        return true;
+                    }
                     schedulePlayerControlsHide();
+                } else if (playerControlsVisible && (key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT
+                        || key == KeyEvent.KEYCODE_DPAD_UP || key == KeyEvent.KEYCODE_DPAD_DOWN)) {
+                    schedulePlayerControlsHide();
+                }
+            } else if (event.getAction() == KeyEvent.ACTION_UP && center) {
+                if (consumedPlayerCenterUp) {
+                    consumedPlayerCenterUp = false;
                     return true;
                 }
-            }
-            if (event.getRepeatCount() == 0
-                    && (key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER
-                    || key == KeyEvent.KEYCODE_NUMPAD_ENTER)) {
-                if (awaitingAdhanResume) {
-                    awaitingAdhanResume = false;
-                    player.play();
-                    showPlayerControls(false);
-                    return true;
+                if (playerControlsVisible) {
+                    View focused = getCurrentFocus();
+                    View top = focused;
+                    while (top != null && top != playerControls && top != playerButtonsRow) {
+                        if (!(top.getParent() instanceof View)) break;
+                        top = (View) top.getParent();
+                    }
+                    if (focused != null && top == playerButtonsRow) {
+                        focused.performClick();
+                        schedulePlayerControlsHide();
+                        return true;
+                    }
+                    if (playerView.hasFocus()) {
+                        consumedPlayerCenterUp = true;
+                        showPlayerControls(true);
+                        return true;
+                    }
                 }
-                if (!playerControlsVisible || playerView.hasFocus()) {
-                    showPlayerControls(true);
-                    return true;
-                }
-                schedulePlayerControlsHide();
-            } else if (playerControlsVisible && (key == KeyEvent.KEYCODE_DPAD_LEFT
-                    || key == KeyEvent.KEYCODE_DPAD_RIGHT || key == KeyEvent.KEYCODE_DPAD_UP
-                    || key == KeyEvent.KEYCODE_DPAD_DOWN)) {
-                schedulePlayerControlsHide();
             }
         }
         if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0
-                && "content".equals(currentScreen) && wideLayout
-                && categoryList != null && posterGrid != null) {
+                && "content".equals(currentScreen) && wideLayout && categoryList != null && posterGrid != null) {
             int key = event.getKeyCode();
-            if ((key == KeyEvent.KEYCODE_DPAD_RIGHT || key == KeyEvent.KEYCODE_DPAD_LEFT)
-                    && categoryList.hasFocus()) {
+            if ((key == KeyEvent.KEYCODE_DPAD_RIGHT || key == KeyEvent.KEYCODE_DPAD_LEFT) && categoryList.hasFocus()) {
                 int selected = posterGrid.getSelectedItemPosition();
                 return focusPosterAt(selected < 0 ? 0 : selected) || super.dispatchKeyEvent(event);
             }
@@ -2815,7 +2799,6 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
-        persistPlaybackPosition();
         playerUiHandler.removeCallbacks(hidePlayerControlsTask);
         playerUiHandler.removeCallbacks(updatePlaybackProgressTask);
         playerUiHandler.removeCallbacks(nextAdhanSceneTask);
