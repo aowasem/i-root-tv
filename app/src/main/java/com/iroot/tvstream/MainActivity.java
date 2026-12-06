@@ -610,7 +610,7 @@ public class MainActivity extends Activity {
         grid.setSelector(android.R.color.transparent);
         grid.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         grid.setFocusable(true); grid.setFocusableInTouchMode(false);
-        grid.setItemsCanFocus(true);
+        grid.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
         posterAdapter = new PosterAdapter(this);
         grid.setAdapter(posterAdapter);
         grid.setOnItemClickListener((parent, view, position, id) -> selectEntry(visibleEntries.get(position)));
