@@ -19,6 +19,8 @@ import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.SpannableString;
@@ -99,6 +101,18 @@ public class MainActivity extends Activity {
     private android.content.SharedPreferences appPrefs;
     private ExoPlayer player;
     private PlayerView playerView;
+    private FrameLayout playerScreen;
+    private LinearLayout playerControls;
+    private Button previousEpisodeButton;
+    private Button playPauseButton;
+    private Button nextEpisodeButton;
+    private final Handler playerUiHandler = new Handler(Looper.getMainLooper());
+    private final Runnable hidePlayerControlsTask = this::hidePlayerControls;
+    private final List<MediaCatalog.Episode> activeEpisodes = new ArrayList<>();
+    private String activeSeriesTitle = "";
+    private int activeEpisodeIndex = -1;
+    private boolean playerControlsVisible;
+    private boolean closeDialogShowing;
     private LinearLayout appRoot;
     private GridView posterGrid;
     private ListView categoryList;
@@ -132,9 +146,13 @@ public class MainActivity extends Activity {
         player = new ExoPlayer.Builder(this).build();
         playerView = new PlayerView(this);
         playerView.setPlayer(player);
-        playerView.setUseController(true);
+        playerView.setUseController(false);
+        playerView.setFocusable(true);
         playerView.setBackgroundColor(Color.BLACK);
         player.addListener(new Player.Listener() {
+            @Override public void onIsPlayingChanged(boolean isPlaying) {
+                updatePlayPauseButton();
+            }
             @Override public void onPlayerError(PlaybackException error) {
                 runOnUiThread(() -> Toast.makeText(MainActivity.this,
                         "تعذر تشغيل المحتوى. راجع صلاحية الاشتراك أو صيغة البث.", Toast.LENGTH_LONG).show());
@@ -616,6 +634,7 @@ public class MainActivity extends Activity {
     }
 
     private void selectEntry(MediaCatalog.Entry entry) {
+        activeEpisodes.clear(); activeEpisodeIndex = -1; activeSeriesTitle = "";
         if (MediaCatalog.SERIES.equals(entry.kind)) loadEpisodes(entry);
         else play(client.playbackUrl(entry), entry.name);
     }
@@ -634,8 +653,9 @@ public class MainActivity extends Activity {
                         labels[i] = "الموسم " + e.season + "   •   " + e.name;
                     }
                     new AlertDialog.Builder(this).setTitle(series.name).setItems(labels, (d, which) -> {
-                        MediaCatalog.Episode e = episodes.get(which);
-                        play(client.episodeUrl(e), series.name + " — " + e.name);
+                        activeSeriesTitle = series.name;
+                        activeEpisodes.clear(); activeEpisodes.addAll(episodes);
+                        playEpisodeAt(which);
                     }).setNegativeButton("رجوع", null).show();
                 });
             } catch (Exception e) {
@@ -987,23 +1007,195 @@ public class MainActivity extends Activity {
     }
 
     // PLAYER ----------------------------------------------------------------
-    private void play(String url, String title) {
-        previousScreen = currentScreen;
-        currentTitle = title; currentUrl = url; currentScreen = "player";
+    private boolean play(String url, String title) {
+        boolean alreadyOnPlayer = "player".equals(currentScreen);
+        if (!alreadyOnPlayer) previousScreen = currentScreen;
+        currentTitle = title; currentUrl = url;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         try {
             player.setMediaItem(MediaItem.fromUri(url)); player.prepare(); player.play();
         } catch (RuntimeException error) {
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-            currentScreen = previousScreen;
+            currentScreen = alreadyOnPlayer ? "player" : previousScreen;
             toast("تعذر فتح رابط البث. تحقق من بيانات الاشتراك أو صيغة الملف.");
-            return;
+            return false;
         }
-        ViewGroup old = (ViewGroup) playerView.getParent(); if (old != null) old.removeView(playerView);
-        FrameLayout screen = new FrameLayout(this); screen.setBackgroundColor(Color.BLACK);
-        // Keep the video unobstructed; the stream title is intentionally not overlaid.
-        screen.addView(playerView, new FrameLayout.LayoutParams(-1, -1));
-        setContentView(screen); playerView.requestFocus();
+        currentScreen = "player";
+        if (playerScreen == null) {
+            playerScreen = new FrameLayout(this);
+            playerScreen.setBackgroundColor(Color.BLACK);
+            playerView.setUseController(false);
+            playerScreen.addView(playerView, new FrameLayout.LayoutParams(-1, -1));
+            buildPlayerControls();
+            playerScreen.addView(playerControls, createPlayerControlsLayoutParams());
+        }
+        ViewGroup old = (ViewGroup) playerView.getParent();
+        if (old != null && old != playerScreen) old.removeView(playerView);
+        if (playerView.getParent() == null) playerScreen.addView(playerView, 0, new FrameLayout.LayoutParams(-1, -1));
+        if (!alreadyOnPlayer) {
+            hidePlayerControls();
+            setContentView(playerScreen);
+            playerView.requestFocus();
+        } else if (playerControlsVisible) {
+            updateEpisodeButtons();
+            showPlayerControls(false);
+        }
+        updatePlayPauseButton();
+        return true;
+    }
+
+    private void buildPlayerControls() {
+        playerControls = new LinearLayout(this);
+        playerControls.setOrientation(LinearLayout.HORIZONTAL);
+        playerControls.setGravity(Gravity.CENTER);
+        playerControls.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        playerControls.setPadding(dp(12), dp(8), dp(12), dp(8));
+        playerControls.setBackground(rounded(0xEE150F27, 18));
+        playerControls.setVisibility(View.GONE);
+        playerControls.setFocusable(false);
+
+        previousEpisodeButton = playbackButton(wideLayout ? "⏮  السابق" : "⏮", "الحلقة السابقة");
+        Button rewindButton = playbackButton(wideLayout ? "−10 ث" : "−10", "تأخير 10 ثوانٍ");
+        playPauseButton = playbackButton("⏸", "إيقاف مؤقت");
+        Button forwardButton = playbackButton(wideLayout ? "+10 ث" : "+10", "تقديم 10 ثوانٍ");
+        nextEpisodeButton = playbackButton(wideLayout ? "التالي  ⏭" : "⏭", "الحلقة التالية");
+
+        previousEpisodeButton.setOnClickListener(v -> {
+            if (activeEpisodeIndex > 0) playEpisodeAt(activeEpisodeIndex - 1);
+            else schedulePlayerControlsHide();
+        });
+        rewindButton.setOnClickListener(v -> {
+            player.seekTo(Math.max(0, player.getCurrentPosition() - 10000));
+            showPlayerControls(false);
+        });
+        playPauseButton.setOnClickListener(v -> {
+            if (player.isPlaying()) player.pause(); else player.play();
+            updatePlayPauseButton();
+            showPlayerControls(false);
+        });
+        forwardButton.setOnClickListener(v -> {
+            long target = player.getCurrentPosition() + 10000;
+            long duration = player.getDuration();
+            if (duration != androidx.media3.common.C.TIME_UNSET && duration > 0) target = Math.min(target, duration);
+            player.seekTo(target);
+            showPlayerControls(false);
+        });
+        nextEpisodeButton.setOnClickListener(v -> {
+            if (activeEpisodeIndex >= 0 && activeEpisodeIndex + 1 < activeEpisodes.size()) playEpisodeAt(activeEpisodeIndex + 1);
+            else schedulePlayerControlsHide();
+        });
+        updateEpisodeButtons();
+    }
+
+    private Button playbackButton(String label, String description) {
+        Button button = actionButton(label, TILE);
+        button.setContentDescription(description);
+        button.setTextSize(15);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(54), 1);
+        params.setMargins(dp(4), 0, dp(4), 0);
+        playerControls.addView(button, params);
+        button.setOnFocusChangeListener((view, focused) -> {
+            button.setBackground(focused ? outlined(TILE, Color.WHITE, 2) : rounded(TILE, 12));
+            button.setElevation(focused ? dp(8) : dp(2));
+            if (focused) schedulePlayerControlsHide();
+        });
+        return button;
+    }
+
+    private FrameLayout.LayoutParams createPlayerControlsLayoutParams() {
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
+                wideLayout ? dp(900) : ViewGroup.LayoutParams.MATCH_PARENT, dp(72),
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        params.setMargins(dp(20), 0, dp(20), dp(30));
+        return params;
+    }
+
+    private void showPlayerControls(boolean focusPlayButton) {
+        if (playerControls == null || closeDialogShowing) return;
+        playerControlsVisible = true;
+        playerControls.setVisibility(View.VISIBLE);
+        playerControls.setAlpha(1f);
+        updateEpisodeButtons();
+        updatePlayPauseButton();
+        if (focusPlayButton && playPauseButton != null) playPauseButton.requestFocus();
+        schedulePlayerControlsHide();
+    }
+
+    private void schedulePlayerControlsHide() {
+        playerUiHandler.removeCallbacks(hidePlayerControlsTask);
+        if (playerControlsVisible) playerUiHandler.postDelayed(hidePlayerControlsTask, 5000);
+    }
+
+    private void hidePlayerControls() {
+        playerUiHandler.removeCallbacks(hidePlayerControlsTask);
+        playerControlsVisible = false;
+        if (playerControls != null) playerControls.setVisibility(View.GONE);
+        if ("player".equals(currentScreen) && playerView != null) playerView.requestFocus();
+    }
+
+    private void updatePlayPauseButton() {
+        if (playPauseButton == null) return;
+        boolean playing = player != null && player.isPlaying();
+        playPauseButton.setText(playing ? "⏸" : "▶");
+        playPauseButton.setContentDescription(playing ? "إيقاف مؤقت" : "استئناف التشغيل");
+    }
+
+    private void updateEpisodeButtons() {
+        if (previousEpisodeButton == null || nextEpisodeButton == null) return;
+        boolean canGoPrevious = activeEpisodeIndex > 0 && activeEpisodeIndex < activeEpisodes.size();
+        boolean canGoNext = activeEpisodeIndex >= 0 && activeEpisodeIndex + 1 < activeEpisodes.size();
+        previousEpisodeButton.setEnabled(canGoPrevious);
+        previousEpisodeButton.setAlpha(canGoPrevious ? 1f : 0.45f);
+        nextEpisodeButton.setEnabled(canGoNext);
+        nextEpisodeButton.setAlpha(canGoNext ? 1f : 0.45f);
+    }
+
+    private void playEpisodeAt(int index) {
+        if (index < 0 || index >= activeEpisodes.size()) return;
+        MediaCatalog.Episode episode = activeEpisodes.get(index);
+        if (play(client.episodeUrl(episode), activeSeriesTitle + " — " + episode.name)) {
+            activeEpisodeIndex = index;
+            updateEpisodeButtons();
+        }
+    }
+
+    private boolean handlePlayerBack() {
+        if (!"player".equals(currentScreen)) return false;
+        if (playerControlsVisible) {
+            hidePlayerControls();
+            return true;
+        }
+        showClosePlaybackConfirmation();
+        return true;
+    }
+
+    private void showClosePlaybackConfirmation() {
+        if (closeDialogShowing) return;
+        closeDialogShowing = true;
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("إغلاق المحتوى؟")
+                .setMessage("هل تريد إيقاف المشاهدة والعودة للقائمة؟")
+                .setNegativeButton("متابعة المشاهدة", (d, which) -> { })
+                .setPositiveButton("إغلاق المشاهدة", (d, which) -> closePlayback())
+                .create();
+        dialog.setOnDismissListener(d -> {
+            closeDialogShowing = false;
+            if ("player".equals(currentScreen) && !playerControlsVisible) playerView.requestFocus();
+        });
+        dialog.show();
+    }
+
+    private void closePlayback() {
+        playerUiHandler.removeCallbacks(hidePlayerControlsTask);
+        player.pause(); player.clearMediaItems();
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        playerControlsVisible = false;
+        currentScreen = previousScreen;
+        currentUrl = ""; currentTitle = "";
+        activeEpisodes.clear(); activeEpisodeIndex = -1; activeSeriesTitle = "";
+        if (playerControls != null) playerControls.setVisibility(View.GONE);
+        if ("home".equals(previousScreen)) showHome(vault.load());
+        else rebuildContent();
     }
 
     // POSTER ADAPTER --------------------------------------------------------
@@ -1288,6 +1480,24 @@ public class MainActivity extends Activity {
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if ("player".equals(currentScreen) && !closeDialogShowing
+                && event.getAction() == KeyEvent.ACTION_DOWN) {
+            int key = event.getKeyCode();
+            if (key == KeyEvent.KEYCODE_BACK || key == KeyEvent.KEYCODE_ESCAPE) return handlePlayerBack();
+            if (event.getRepeatCount() == 0
+                    && (key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER
+                    || key == KeyEvent.KEYCODE_NUMPAD_ENTER)) {
+                if (!playerControlsVisible || playerView.hasFocus()) {
+                    showPlayerControls(true);
+                    return true;
+                }
+                schedulePlayerControlsHide();
+            } else if (playerControlsVisible && (key == KeyEvent.KEYCODE_DPAD_LEFT
+                    || key == KeyEvent.KEYCODE_DPAD_RIGHT || key == KeyEvent.KEYCODE_DPAD_UP
+                    || key == KeyEvent.KEYCODE_DPAD_DOWN)) {
+                schedulePlayerControlsHide();
+            }
+        }
         if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0
                 && "content".equals(currentScreen) && wideLayout
                 && categoryList != null && posterGrid != null) {
@@ -1310,12 +1520,7 @@ public class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if ("player".equals(currentScreen)) {
-            player.pause(); getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-            if ("home".equals(previousScreen)) showHome(vault.load());
-            else rebuildContent();
-            return;
-        }
+        if ("player".equals(currentScreen)) { handlePlayerBack(); return; }
         if ("prayerSettings".equals(currentScreen)) {
             if (initialPrayerSetup) { initialPrayerSetup = false; showHome(vault.load()); }
             else showSettings();
@@ -1337,6 +1542,7 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        playerUiHandler.removeCallbacks(hidePlayerControlsTask);
         if (player != null) player.release();
         io.shutdownNow(); imageIo.shutdownNow();
         super.onDestroy();
