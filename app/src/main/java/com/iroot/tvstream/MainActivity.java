@@ -1,8 +1,11 @@
 package com.iroot.tvstream;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -13,7 +16,9 @@ import android.graphics.Path;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
+import android.net.Uri;
 import android.os.Bundle;
+import android.os.Build;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.SpannableString;
@@ -25,9 +30,11 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.provider.Settings;
 import android.widget.AdapterView;
 import android.widget.BaseAdapter;
 import android.widget.Button;
+import android.widget.ArrayAdapter;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -38,6 +45,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.ScrollView;
+import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.util.LruCache;
@@ -57,10 +65,19 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
+    private static final int AUDIO_PICK_REQUEST = 511;
+    private static final int EXACT_ALARM_REQUEST = 512;
+    private static final String[] COUNTRY_AR = {"مصر", "السعودية", "الإمارات", "الكويت", "قطر", "البحرين", "عُمان", "اليمن", "العراق", "الأردن", "فلسطين", "لبنان", "سوريا", "المغرب", "الجزائر", "تونس", "ليبيا", "السودان", "موريتانيا", "الصومال", "جيبوتي", "جزر القمر"};
+    private static final String[] COUNTRY_API = {"Egypt", "Saudi Arabia", "United Arab Emirates", "Kuwait", "Qatar", "Bahrain", "Oman", "Yemen", "Iraq", "Jordan", "Palestine", "Lebanon", "Syria", "Morocco", "Algeria", "Tunisia", "Libya", "Sudan", "Mauritania", "Somalia", "Djibouti", "Comoros"};
+    private static final String[] CITY_DEFAULT = {"Cairo", "Riyadh", "Dubai", "Kuwait City", "Doha", "Manama", "Muscat", "Sana'a", "Baghdad", "Amman", "Ramallah", "Beirut", "Damascus", "Rabat", "Algiers", "Tunis", "Tripoli", "Khartoum", "Nouakchott", "Mogadishu", "Djibouti", "Moroni"};
+    private static final int[] COUNTRY_METHOD = {5, 4, 16, 9, 10, 8, 8, 8, 3, 23, 3, 3, 3, 21, 19, 18, 3, 3, 3, 3, 8, 3};
+    private static final String[] METHOD_LABELS = {"الهيئة المصرية العامة للمساحة", "أم القرى - مكة", "رابطة العالم الإسلامي", "الجمعية الإسلامية لأمريكا الشمالية", "منطقة الخليج", "الكويت", "قطر", "دبي (تجريبي)", "تونس", "الجزائر", "المغرب", "الأردن", "تركيا", "كراتشي", "إيران", "جعفري"};
+    private static final int[] METHOD_IDS = {5, 4, 3, 2, 8, 9, 10, 16, 18, 19, 21, 23, 13, 1, 7, 0};
     private static final int BG = Color.rgb(8, 5, 20);
     private static final int PANEL = Color.rgb(21, 15, 39);
     private static final int TILE = Color.rgb(37, 27, 62);
@@ -99,6 +116,10 @@ public class MainActivity extends Activity {
     private String settingsReturnScreen = "home";
     private boolean connecting;
     private boolean wideLayout;
+    private boolean editingAccount;
+    private boolean initialPrayerSetup;
+    private String prayerReturnScreen = "settings";
+    private boolean exactAlarmSettingsOpened;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -181,8 +202,14 @@ public class MainActivity extends Activity {
         card.setBackground(rounded(PANEL, 22));
         int maxWidth = wideLayout ? dp(590) : Math.min(dp(590), getResources().getDisplayMetrics().widthPixels - dp(32));
         page.addView(card, new LinearLayout.LayoutParams(maxWidth, -2));
-        TextView heading = text("إضافة اشتراك", 24, Color.WHITE, true);
+        TextView heading = text(editingAccount ? "تعديل بيانات الحساب" : "إضافة اشتراك", 24, Color.WHITE, true);
         card.addView(heading);
+        if (editingAccount) {
+            Button back = actionButton("رجوع إلى الإعدادات", TILE);
+            LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-1, dp(46));
+            bp.topMargin = dp(8); card.addView(back, bp);
+            back.setOnClickListener(v -> cancelAccountEdit());
+        }
         TextView subtitle = text("استخدم بيانات الدخول التي أرسلها لك مزود الخدمة", 14, MUTED, false);
         LinearLayout.LayoutParams subp = new LinearLayout.LayoutParams(-1, dp(40));
         subp.bottomMargin = dp(8); card.addView(subtitle, subp);
@@ -234,7 +261,8 @@ public class MainActivity extends Activity {
             }
             @Override public void afterTextChanged(Editable e) { }
         });
-        Button login = actionButton("اتصال وتحميل المحتوى", MINT);
+        String loginLabel = editingAccount ? "حفظ البيانات والاتصال" : "اتصال وتحميل المحتوى";
+        Button login = actionButton(loginLabel, MINT);
         login.setId(View.generateViewId());
         card.addView(login, new LinearLayout.LayoutParams(-1, dp(56)));
         showPassword.setNextFocusDownId(login.getId());
@@ -284,12 +312,19 @@ public class MainActivity extends Activity {
                 if (save) vault.save(server, username, password);
                 runOnUiThread(() -> {
                     connecting = false; client = newClient; catalog = newCatalog;
-                    showHome(account);
+                    if (save) editingAccount = false;
+                    if (!appPrefs.getBoolean("prayer_setup_complete", false)) {
+                        initialPrayerSetup = true;
+                        showPrayerSettings(true);
+                    } else {
+                        if (appPrefs.getBoolean("prayer_alerts_enabled", false)) syncPrayerTimes(false);
+                        showHome(account);
+                    }
                 });
             } catch (Exception error) {
                 runOnUiThread(() -> {
                     connecting = false;
-                    if (button != null) { button.setEnabled(true); button.setText("اتصال وتحميل المحتوى"); }
+                    if (button != null) { button.setEnabled(true); button.setText(editingAccount ? "حفظ البيانات والاتصال" : "اتصال وتحميل المحتوى"); }
                     if (status != null) {
                         status.setText(error.getMessage() == null ? "تعذر الاتصال بالخادم" : error.getMessage());
                         status.setTextColor(0xFFFF9C93);
@@ -608,6 +643,237 @@ public class MainActivity extends Activity {
         });
     }
 
+    // PRAYER TIMES ----------------------------------------------------------
+    private TextView prayerTimesSummary;
+
+    private void showPrayerSettings(boolean initial) {
+        if (!initial && !"prayerSettings".equals(currentScreen)) prayerReturnScreen = currentScreen;
+        initialPrayerSetup = initial;
+        currentScreen = "prayerSettings";
+        appRoot = new LinearLayout(this);
+        appRoot.setOrientation(LinearLayout.VERTICAL);
+        appRoot.setPadding(dp(26), dp(16), dp(26), dp(16));
+        appRoot.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{0xFF25104D, BG, 0xFF3B1454}));
+
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        Button back = iconButton("‹", "رجوع");
+        header.addView(back, new LinearLayout.LayoutParams(dp(58), dp(50)));
+        back.setOnClickListener(v -> {
+            if (initialPrayerSetup) { initialPrayerSetup = false; showHome(vault.load()); }
+            else showSettings();
+        });
+        TextView title = text(initial ? "إعداد موقع مواقيت الصلاة" : "مواقيت الصلاة والتنبيهات", 23, Color.WHITE, true);
+        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, dp(50), 1);
+        titleParams.leftMargin = dp(12); header.addView(title, titleParams);
+        appRoot.addView(header);
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout.LayoutParams scrollParams = new LinearLayout.LayoutParams(-1, 0, 1);
+        scrollParams.topMargin = dp(10); appRoot.addView(scroll, scrollParams);
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(6), dp(4), dp(6), dp(14));
+        scroll.addView(form);
+
+        TextView placeLabel = text("اختر الدولة واكتب اسم المدينة بالإنجليزية", 15, MUTED, true);
+        form.addView(placeLabel, new LinearLayout.LayoutParams(-1, dp(34)));
+        Spinner country = new Spinner(this);
+        ArrayAdapter<String> countryAdapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, COUNTRY_AR);
+        countryAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        country.setAdapter(countryAdapter);
+        int savedCountry = Math.max(0, indexOf(COUNTRY_API, appPrefs.getString("prayer_country", "Egypt")));
+        country.setSelection(savedCountry);
+        form.addView(country, new LinearLayout.LayoutParams(-1, dp(50)));
+
+        EditText city = field("المدينة بالإنجليزية — مثال Cairo", appPrefs.getString("prayer_city", CITY_DEFAULT[savedCountry]),
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
+        city.setId(View.generateViewId());
+        form.addView(city, new LinearLayout.LayoutParams(-1, dp(50)));
+
+        TextView methodLabel = text("طريقة حساب المواقيت", 15, MUTED, true);
+        LinearLayout.LayoutParams methodLabelParams = new LinearLayout.LayoutParams(-1, dp(34));
+        methodLabelParams.topMargin = dp(8); form.addView(methodLabel, methodLabelParams);
+        Spinner method = new Spinner(this);
+        ArrayAdapter<String> methodAdapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, METHOD_LABELS);
+        methodAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        method.setAdapter(methodAdapter);
+        int savedMethod = appPrefs.getInt("prayer_method", COUNTRY_METHOD[savedCountry]);
+        method.setSelection(methodIndex(savedMethod));
+        form.addView(method, new LinearLayout.LayoutParams(-1, dp(50)));
+        country.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                method.setSelection(methodIndex(COUNTRY_METHOD[position]));
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent) { }
+        });
+
+        CheckBox alerts = new CheckBox(this);
+        alerts.setText("تفعيل التنبيه عند أوقات الصلاة الخمسة");
+        alerts.setTextColor(Color.WHITE); alerts.setTextSize(16); alerts.setButtonTintList(ColorStateList.valueOf(MINT));
+        alerts.setChecked(appPrefs.getBoolean("prayer_alerts_enabled", initial));
+        LinearLayout.LayoutParams alertsParams = new LinearLayout.LayoutParams(-1, dp(54));
+        alertsParams.topMargin = dp(8); form.addView(alerts, alertsParams);
+
+        TextView audioInfo = text("يُبث ملف MP3 لأذان الشيخ ناصر من رابط عام عند التنبيه؛ يلزم اتصال بالإنترنت. ويمكنك اختيار ملف محلي بديل.", 13, MUTED, false);
+        form.addView(audioInfo, new LinearLayout.LayoutParams(-1, dp(32)));
+        Button chooseAudio = actionButton("اختيار ملف صوت الأذان", TILE);
+        LinearLayout.LayoutParams audioButtonParams = new LinearLayout.LayoutParams(-1, dp(48));
+        audioButtonParams.topMargin = dp(4); form.addView(chooseAudio, audioButtonParams);
+        chooseAudio.setOnClickListener(v -> choosePrayerAudio());
+        Button sourceAudio = actionButton("فتح ملف أذان الشيخ ناصر القطامي", TILE);
+        LinearLayout.LayoutParams sourceParams = new LinearLayout.LayoutParams(-1, dp(48));
+        sourceParams.topMargin = dp(7); form.addView(sourceAudio, sourceParams);
+        sourceAudio.setOnClickListener(v -> openNasserAudioSource());
+
+        Button exactPermission = actionButton("ضبط إذن التنبيه الدقيق", TILE);
+        LinearLayout.LayoutParams exactParams = new LinearLayout.LayoutParams(-1, dp(48));
+        exactParams.topMargin = dp(7); form.addView(exactPermission, exactParams);
+        exactPermission.setOnClickListener(v -> requestExactAlarmAccess());
+
+        prayerTimesSummary = text(prayerTimesText(), 15, Color.WHITE, false);
+        prayerTimesSummary.setGravity(Gravity.CENTER_VERTICAL);
+        prayerTimesSummary.setPadding(dp(14), dp(10), dp(14), dp(10));
+        prayerTimesSummary.setBackground(rounded(PANEL, 15));
+        LinearLayout.LayoutParams timesParams = new LinearLayout.LayoutParams(-1, -2);
+        timesParams.topMargin = dp(10); form.addView(prayerTimesSummary, timesParams);
+        TextView accuracyNote = text("تعتمد المواعيد على المدينة وطريقة الحساب المختارة. قد يختلف توقيت المسجد المحلي بدقائق.", 12, MUTED, false);
+        LinearLayout.LayoutParams noteParams = new LinearLayout.LayoutParams(-1, dp(46));
+        noteParams.topMargin = dp(4); form.addView(accuracyNote, noteParams);
+
+        Button save = actionButton(initial ? "حفظ والمتابعة" : "حفظ ومزامنة المواقيت", MINT);
+        LinearLayout.LayoutParams saveParams = new LinearLayout.LayoutParams(-1, dp(54));
+        saveParams.topMargin = dp(10); appRoot.addView(save, saveParams);
+        save.setOnClickListener(v -> savePrayerSettings(country.getSelectedItemPosition(), city.getText().toString(),
+                METHOD_IDS[method.getSelectedItemPosition()], alerts.isChecked(), initial));
+
+        if (initial) {
+            Button skip = actionButton("المتابعة الآن بدون تنبيهات الصلاة", TILE);
+            LinearLayout.LayoutParams skipParams = new LinearLayout.LayoutParams(-1, dp(44));
+            skipParams.topMargin = dp(4); appRoot.addView(skip, skipParams);
+            skip.setOnClickListener(v -> {
+                appPrefs.edit().putBoolean("prayer_setup_complete", true).putBoolean("prayer_alerts_enabled", false).apply();
+                initialPrayerSetup = false; showHome(vault.load());
+            });
+        }
+        setContentView(appRoot);
+        if (initial) country.requestFocus(); else back.requestFocus();
+    }
+
+    private void savePrayerSettings(int countryIndex, String cityText, int method, boolean alerts, boolean initial) {
+        String city = cityText.trim();
+        if (city.isEmpty()) { toast("اكتب اسم المدينة بالإنجليزية أولاً"); return; }
+        appPrefs.edit().putString("prayer_country", COUNTRY_API[countryIndex])
+                .putString("prayer_country_ar", COUNTRY_AR[countryIndex])
+                .putString("prayer_city", city).putInt("prayer_method", method)
+                .putBoolean("prayer_setup_complete", true).putBoolean("prayer_alerts_enabled", alerts).apply();
+        if (alerts) {
+            requestNotificationPermissionIfNeeded();
+            promptForExactAlarmAccess();
+            syncPrayerTimes(true);
+        } else PrayerScheduler.cancel(this);
+        initialPrayerSetup = false;
+        if (initial) showHome(vault.load()); else showSettings();
+    }
+
+    private void syncPrayerTimes(boolean reportFailure) {
+        String city = appPrefs.getString("prayer_city", "");
+        String country = appPrefs.getString("prayer_country", "");
+        int method = appPrefs.getInt("prayer_method", 5);
+        if (city.isEmpty() || country.isEmpty()) return;
+        io.execute(() -> {
+            try {
+                PrayerTimesClient.Times times = PrayerTimesClient.fetch(city, country, method);
+                if (appPrefs.getBoolean("prayer_alerts_enabled", false)) PrayerScheduler.schedule(this, times);
+                appPrefs.edit().putString("prayer_timezone", times.timezone).putString("prayer_date", times.date)
+                        .putString("prayer_fajr", times.values[0]).putString("prayer_dhuhr", times.values[1])
+                        .putString("prayer_asr", times.values[2]).putString("prayer_maghrib", times.values[3])
+                        .putString("prayer_isha", times.values[4]).apply();
+                runOnUiThread(() -> { if (prayerTimesSummary != null && "prayerSettings".equals(currentScreen)) prayerTimesSummary.setText(prayerTimesText()); });
+            } catch (Exception error) {
+                runOnUiThread(() -> { if (reportFailure) toast("تعذر تحديث المواقيت. تحقق من اسم المدينة والإنترنت."); });
+            }
+        });
+    }
+
+    private String prayerTimesText() {
+        return "مواقيت اليوم — " + appPrefs.getString("prayer_city", "") + "\n"
+                + "الفجر  " + appPrefs.getString("prayer_fajr", "—") + "     "
+                + "الظهر  " + appPrefs.getString("prayer_dhuhr", "—") + "     "
+                + "العصر  " + appPrefs.getString("prayer_asr", "—") + "\n"
+                + "المغرب  " + appPrefs.getString("prayer_maghrib", "—") + "     "
+                + "العشاء  " + appPrefs.getString("prayer_isha", "—");
+    }
+
+    private int indexOf(String[] values, String target) {
+        for (int i = 0; i < values.length; i++) if (values[i].equalsIgnoreCase(target)) return i;
+        return 0;
+    }
+
+    private int methodIndex(int methodId) {
+        for (int i = 0; i < METHOD_IDS.length; i++) if (METHOD_IDS[i] == methodId) return i;
+        return 0;
+    }
+
+    private void requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 513);
+        }
+    }
+
+    private void requestExactAlarmAccess() {
+        if (Build.VERSION.SDK_INT < 31) { toast("جهازك يدعم التنبيه الدقيق تلقائيًا"); return; }
+        android.app.AlarmManager alarmManager = (android.app.AlarmManager) getSystemService(ALARM_SERVICE);
+        if (alarmManager != null && alarmManager.canScheduleExactAlarms()) { toast("إذن التنبيه الدقيق مفعّل"); return; }
+        try {
+            exactAlarmSettingsOpened = true;
+            Intent intent = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:" + getPackageName()));
+            startActivityForResult(intent, EXACT_ALARM_REQUEST);
+        } catch (Exception error) { toast("افتح إعدادات التطبيق واسمح بخيار المنبهات والتذكيرات"); }
+    }
+
+    private void promptForExactAlarmAccess() {
+        if (Build.VERSION.SDK_INT < 31) return;
+        android.app.AlarmManager alarmManager = (android.app.AlarmManager) getSystemService(ALARM_SERVICE);
+        if (alarmManager == null || alarmManager.canScheduleExactAlarms()) return;
+        new AlertDialog.Builder(this).setTitle("السماح بتنبيهات الصلاة في موعدها")
+                .setMessage("يمكن تفعيل إذن المنبهات والتذكيرات لضبط التنبيه بدقة. بدون الإذن قد يتأخر التنبيه حسب نظام الجهاز.")
+                .setPositiveButton("فتح إعدادات الإذن", (dialog, which) -> requestExactAlarmAccess())
+                .setNegativeButton("المتابعة", null).show();
+    }
+
+    private void choosePrayerAudio() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE); intent.setType("audio/*");
+        try { startActivityForResult(intent, AUDIO_PICK_REQUEST); }
+        catch (Exception error) { toast("لم يتوفر تطبيق لاختيار الملفات على هذا الجهاز"); }
+    }
+
+    private void openNasserAudioSource() {
+        try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(PrayerAlarmReceiver.NASSER_AZAN_URL))); }
+        catch (Exception error) { toast("تعذر فتح صفحة مصدر الصوت"); }
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == AUDIO_PICK_REQUEST && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            Uri audio = data.getData();
+            try { getContentResolver().takePersistableUriPermission(audio, Intent.FLAG_GRANT_READ_URI_PERMISSION); }
+            catch (SecurityException ignored) { }
+            appPrefs.edit().putString("prayer_audio_uri", audio.toString()).apply();
+            toast("تم حفظ ملف الأذان لاستخدامه في التنبيهات القادمة");
+        }
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (exactAlarmSettingsOpened) {
+            exactAlarmSettingsOpened = false;
+            if (appPrefs != null && appPrefs.getBoolean("prayer_alerts_enabled", false)) syncPrayerTimes(false);
+        }
+    }
+
     // SETTINGS --------------------------------------------------------------
     private void showSettings() {
         if (!"settings".equals(currentScreen)) settingsReturnScreen = currentScreen;
@@ -640,7 +906,8 @@ public class MainActivity extends Activity {
         addSettingCard(cards, "▶", "صيغة البث المباشر", appPrefs.getString("live_format", "ts").toUpperCase(), AMBER, this::chooseLiveFormat);
         addSettingCard(cards, "☆", "إدارة المفضلة", appPrefs.getStringSet("favorites", new HashSet<>()).size() + " عنصر", MINT, this::clearFavorites);
         addSettingCard(cards, "♙", "الحساب", "تغيير بيانات الاشتراك", BLUE, this::changeAccount);
-        addSettingCard(cards, "i", "عن التطبيق", "i-root tv  •  0.4.0", PURPLE, this::about);
+        addSettingCard(cards, "◷", "مواقيت الصلاة", appPrefs.getString("prayer_city", "اختر المدينة"), PURPLE, () -> showPrayerSettings(false));
+        addSettingCard(cards, "i", "عن التطبيق", "i-root tv  •  0.5.0", PURPLE, this::about);
         setContentView(appRoot);
         if (cards.getChildCount() > 0) cards.getChildAt(0).requestFocus();
     }
@@ -689,7 +956,15 @@ public class MainActivity extends Activity {
     }
 
     private void changeAccount() {
-        JSONObject old = vault.load(); vault.clear(); catalog = null; client = null; showLogin(old);
+        JSONObject old = vault.load();
+        if (old == null) { showLogin(null); return; }
+        editingAccount = true;
+        showLogin(old);
+    }
+
+    private void cancelAccountEdit() {
+        editingAccount = false;
+        returnFromSettings();
     }
 
     private void returnFromSettings() {
@@ -715,7 +990,14 @@ public class MainActivity extends Activity {
         previousScreen = currentScreen;
         currentTitle = title; currentUrl = url; currentScreen = "player";
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        player.setMediaItem(MediaItem.fromUri(url)); player.prepare(); player.play();
+        try {
+            player.setMediaItem(MediaItem.fromUri(url)); player.prepare(); player.play();
+        } catch (RuntimeException error) {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            currentScreen = previousScreen;
+            toast("تعذر فتح رابط البث. تحقق من بيانات الاشتراك أو صيغة الملف.");
+            return;
+        }
         ViewGroup old = (ViewGroup) playerView.getParent(); if (old != null) old.removeView(playerView);
         FrameLayout screen = new FrameLayout(this); screen.setBackgroundColor(Color.BLACK);
         screen.addView(playerView, new FrameLayout.LayoutParams(-1, -1));
@@ -741,6 +1023,7 @@ public class MainActivity extends Activity {
             card.setOrientation(LinearLayout.VERTICAL);
             card.setBackground(rounded(TILE, 15));
             card.setFocusable(true); card.setClickable(true); card.setClipToOutline(true);
+            card.setOnClickListener(v -> selectEntry(entry));
             FrameLayout posterFrame = new FrameLayout(context);
             int posterHeight = wideLayout ? dp(228) : dp(185);
             card.addView(posterFrame, new LinearLayout.LayoutParams(-1, posterHeight));
@@ -993,6 +1276,12 @@ public class MainActivity extends Activity {
             else rebuildContent();
             return;
         }
+        if ("prayerSettings".equals(currentScreen)) {
+            if (initialPrayerSetup) { initialPrayerSetup = false; showHome(vault.load()); }
+            else showSettings();
+            return;
+        }
+        if ("login".equals(currentScreen) && editingAccount) { cancelAccountEdit(); return; }
         if ("settings".equals(currentScreen)) { returnFromSettings(); return; }
         if ("content".equals(currentScreen)) {
             showHome(vault.load()); return;
