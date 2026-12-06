@@ -23,11 +23,11 @@ final class MediaCatalog {
     }
 
     static final class Episode {
-        final String id, name, extension, season, duration;
+        final String id, name, extension, season, duration, icon;
         final int episodeNumber;
-        Episode(String id, String name, String extension, String season, int episodeNumber, String duration) {
+        Episode(String id, String name, String extension, String season, int episodeNumber, String duration, String icon) {
             this.id = id; this.name = name; this.extension = extension; this.season = season;
-            this.episodeNumber = episodeNumber; this.duration = duration;
+            this.episodeNumber = episodeNumber; this.duration = duration; this.icon = icon;
         }
     }
 
