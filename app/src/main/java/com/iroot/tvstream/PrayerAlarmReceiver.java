@@ -22,6 +22,7 @@ public final class PrayerAlarmReceiver extends android.content.BroadcastReceiver
     static final String ACTION_ADHAN_FINISHED = "com.iroot.tvstream.ADHAN_FINISHED";
     static final String ACTION_STOP_ADHAN = "com.iroot.tvstream.STOP_ADHAN";
     static final String NASSER_AZAN_URL = "https://archive.org/download/quran_qtami/azan.MP3";
+    static final String SYSTEM_ALARM_AUDIO = "__system_alarm__";
     static final String CHANNEL_SOUND = "prayer_alert_sound";
     static final String CHANNEL_SILENT = "prayer_alert_silent";
     private static final int NOTIFICATION_ID = 5160;
@@ -41,6 +42,10 @@ public final class PrayerAlarmReceiver extends android.content.BroadcastReceiver
         if (index < 0 || index >= PrayerTimesClient.ARABIC.length) return;
         String prayer = PrayerTimesClient.ARABIC[index];
         String audioUri = prefs.getString("prayer_audio_uri", NASSER_AZAN_URL);
+        if (SYSTEM_ALARM_AUDIO.equals(audioUri)) {
+            android.net.Uri systemTone = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+            audioUri = systemTone == null ? NASSER_AZAN_URL : systemTone.toString();
+        }
         if (audioUri.isEmpty()) audioUri = NASSER_AZAN_URL;
         if (!audioUri.isEmpty()) {
             Intent service = new Intent(context, PrayerAudioService.class)
