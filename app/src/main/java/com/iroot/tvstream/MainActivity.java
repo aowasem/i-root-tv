@@ -529,7 +529,6 @@ public class MainActivity extends Activity {
         grid.setSelector(android.R.color.transparent);
         grid.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         grid.setFocusable(true); grid.setFocusableInTouchMode(false);
-        grid.setItemsCanFocus(true);
         posterAdapter = new PosterAdapter(this);
         grid.setAdapter(posterAdapter);
         grid.setOnItemClickListener((parent, view, position, id) -> selectEntry(visibleEntries.get(position)));
@@ -1019,7 +1018,7 @@ public class MainActivity extends Activity {
             MediaCatalog.Entry entry = visibleEntries.get(position);
             LinearLayout card = new LinearLayout(context);
             card.setOrientation(LinearLayout.VERTICAL);
-            card.setBackground(rounded(TILE, 15));
+            card.setBackground(posterCardSelector());
             card.setFocusable(true); card.setClickable(true); card.setClipToOutline(true);
             card.setOnClickListener(v -> selectEntry(entry));
             FrameLayout posterFrame = new FrameLayout(context);
@@ -1223,6 +1222,14 @@ public class MainActivity extends Activity {
         GradientDrawable d = rounded(color, 14); d.setStroke(dp(stroke), strokeColor); return d;
     }
 
+    private StateListDrawable posterCardSelector() {
+        StateListDrawable selector = new StateListDrawable();
+        selector.addState(new int[]{android.R.attr.state_focused}, outlined(TILE, Color.WHITE, 3));
+        selector.addState(new int[]{android.R.attr.state_selected}, outlined(TILE, Color.WHITE, 3));
+        selector.addState(new int[]{}, rounded(TILE, 15));
+        return selector;
+    }
+
     private StateListDrawable categorySelector() {
         StateListDrawable selector = new StateListDrawable();
         selector.addState(new int[]{android.R.attr.state_focused}, outlined(0xFF39215D, MINT, 2));
@@ -1276,11 +1283,7 @@ public class MainActivity extends Activity {
         int position = Math.max(0, Math.min(requestedPosition, visibleEntries.size() - 1));
         posterGrid.setSelection(position);
         posterGrid.requestFocus();
-        posterGrid.post(() -> {
-            int childIndex = position - posterGrid.getFirstVisiblePosition();
-            View card = posterGrid.getChildAt(childIndex);
-            if (card != null && card.isFocusable()) card.requestFocus();
-        });
+        posterGrid.post(() -> posterGrid.setSelection(position));
         return true;
     }
 
