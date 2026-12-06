@@ -32,6 +32,25 @@ jobs:
         with:
           packages: 'platforms;android-36 build-tools;35.0.0'
 
+      - name: Configure persistent APK signing
+        shell: bash
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.IROOT_TV_SIGNING_KEYSTORE_BASE64 }}
+          SIGNING_PASSWORD: ${{ secrets.IROOT_TV_SIGNING_PASSWORD }}
+        run: |
+          if [[ -n "$SIGNING_KEYSTORE_BASE64" && -n "$SIGNING_PASSWORD" ]]; then
+            KEYSTORE_PATH="$RUNNER_TEMP/iroot-tv-signing.jks"
+            printf '%s' "$SIGNING_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+            echo "IROOT_TV_SIGNING_STORE_FILE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+            echo "IROOT_TV_SIGNING_PASSWORD=$SIGNING_PASSWORD" >> "$GITHUB_ENV"
+            echo "APK will use the persistent i-root tv signing key." >> "$GITHUB_STEP_SUMMARY"
+          elif [[ -z "$SIGNING_KEYSTORE_BASE64" && -z "$SIGNING_PASSWORD" ]]; then
+            echo "Signing secrets are not configured; this run will use the temporary debug key." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error::Set both IROOT_TV_SIGNING_KEYSTORE_BASE64 and IROOT_TV_SIGNING_PASSWORD secrets."
+            exit 1
+          fi
+
       - name: Build APK
         run: gradle --no-daemon assembleDebug
 
