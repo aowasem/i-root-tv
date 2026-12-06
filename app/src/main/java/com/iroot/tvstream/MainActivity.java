@@ -1875,6 +1875,7 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onStop() {
+        persistPlaybackPosition();
         if (adhanReceiverRegistered) {
             unregisterReceiver(prayerUiReceiver);
             adhanReceiverRegistered = false;
@@ -2791,8 +2792,4 @@ public class MainActivity extends Activity {
         super.onDestroy();
     }
 
-    @Override protected void onStop() {
-        persistPlaybackPosition();
-        super.onStop();
-    }
 }
