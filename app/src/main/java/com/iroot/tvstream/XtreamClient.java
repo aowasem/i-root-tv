@@ -1,0 +1,176 @@
+package com.iroot.tvstream;
+
+import android.net.Uri;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+
+final class XtreamClient {
+    private final String base, username, password;
+
+    XtreamClient(String server, String username, String password) {
+        String cleaned = server.trim();
+        while (cleaned.endsWith("/")) cleaned = cleaned.substring(0, cleaned.length() - 1);
+        this.base = cleaned;
+        this.username = username;
+        this.password = password;
+    }
+
+    JSONObject authenticate() throws Exception {
+        JSONObject root = request(null, null, null);
+        JSONObject info = root.optJSONObject("user_info");
+        if (info == null) throw new IllegalStateException("رد الخادم غير متوافق مع Xtream Codes");
+        Object auth = info.opt("auth");
+        boolean valid = "1".equals(String.valueOf(auth)) || Boolean.TRUE.equals(auth);
+        if (!valid) throw new IllegalStateException("اسم المستخدم أو كلمة المرور غير صحيحة أو الاشتراك منتهي");
+        return root;
+    }
+
+    MediaCatalog loadCatalog() throws Exception {
+        MediaCatalog catalog = new MediaCatalog();
+        loadSection(catalog.liveCategories, catalog.live, "get_live_categories", "get_live_streams", MediaCatalog.LIVE);
+        loadSection(catalog.movieCategories, catalog.movies, "get_vod_categories", "get_vod_streams", MediaCatalog.MOVIE);
+        loadSection(catalog.seriesCategories, catalog.series, "get_series_categories", "get_series", MediaCatalog.SERIES);
+        if (catalog.live.isEmpty() && catalog.movies.isEmpty() && catalog.series.isEmpty()) {
+            throw new IllegalStateException("تم تسجيل الدخول لكن الخادم لم يُرجع قنوات أو محتوى");
+        }
+        return catalog;
+    }
+
+    private void loadSection(List<MediaCatalog.Category> categories, List<MediaCatalog.Entry> entries,
+                             String categoriesAction, String entriesAction, String kind) {
+        try { categories.addAll(categories(categoriesAction)); } catch (Exception ignored) { }
+        try { entries.addAll(entries(entriesAction, kind)); } catch (Exception ignored) { }
+    }
+
+    List<MediaCatalog.Episode> seriesEpisodes(String seriesId) throws Exception {
+        JSONObject root = request("get_series_info", "series_id", seriesId);
+        JSONObject episodesBySeason = root.optJSONObject("episodes");
+        List<MediaCatalog.Episode> result = new ArrayList<>();
+        if (episodesBySeason == null) return result;
+        Iterator<String> seasons = episodesBySeason.keys();
+        while (seasons.hasNext()) {
+            String season = seasons.next();
+            JSONArray episodes = episodesBySeason.optJSONArray(season);
+            if (episodes == null) continue;
+            for (int i = 0; i < episodes.length(); i++) {
+                JSONObject e = episodes.optJSONObject(i);
+                if (e == null) continue;
+                String id = string(e, "id", string(e, "episode_id", ""));
+                if (id.isEmpty()) continue;
+                String name = string(e, "title", "الحلقة " + (i + 1));
+                String ext = string(e, "container_extension", "mp4");
+                result.add(new MediaCatalog.Episode(id, name, ext, season));
+            }
+        }
+        return result;
+    }
+
+    String playbackUrl(MediaCatalog.Entry entry) {
+        String path;
+        if (MediaCatalog.LIVE.equals(entry.kind)) path = "live/" + segment(username) + "/" + segment(password) + "/" + segment(entry.id) + ".ts";
+        else if (MediaCatalog.MOVIE.equals(entry.kind)) path = "movie/" + segment(username) + "/" + segment(password) + "/" + segment(entry.id) + "." + extension(entry.extension, "mp4");
+        else path = "series/" + segment(username) + "/" + segment(password) + "/" + segment(entry.id) + "." + extension(entry.extension, "mp4");
+        return base + "/" + path;
+    }
+
+    String episodeUrl(MediaCatalog.Episode episode) {
+        return base + "/series/" + segment(username) + "/" + segment(password) + "/" + segment(episode.id) + "." + extension(episode.extension, "mp4");
+    }
+
+    private List<MediaCatalog.Category> categories(String action) throws Exception {
+        JSONArray array = requestArray(action);
+        List<MediaCatalog.Category> result = new ArrayList<>();
+        for (int i = 0; i < array.length(); i++) {
+            JSONObject o = array.optJSONObject(i);
+            if (o == null) continue;
+            String id = string(o, "category_id", "");
+            String name = string(o, "category_name", "غير مصنف");
+            if (!id.isEmpty()) result.add(new MediaCatalog.Category(id, name));
+        }
+        return result;
+    }
+
+    private List<MediaCatalog.Entry> entries(String action, String kind) throws Exception {
+        JSONArray array = requestArray(action);
+        List<MediaCatalog.Entry> result = new ArrayList<>();
+        for (int i = 0; i < array.length(); i++) {
+            JSONObject o = array.optJSONObject(i);
+            if (o == null) continue;
+            String idKey = MediaCatalog.SERIES.equals(kind) ? "series_id" : "stream_id";
+            String id = string(o, idKey, "");
+            if (id.isEmpty()) continue;
+            String name = string(o, "name", string(o, "title", "بدون اسم"));
+            String categoryId = string(o, "category_id", "");
+            String icon = string(o, MediaCatalog.SERIES.equals(kind) ? "cover" : "stream_icon", "");
+            String ext = string(o, "container_extension", "");
+            result.add(new MediaCatalog.Entry(kind, id, categoryId, name, icon, ext));
+        }
+        return result;
+    }
+
+    private JSONArray requestArray(String action) throws Exception {
+        Object response = requestValue(action, null, null);
+        if (response instanceof JSONArray) return (JSONArray) response;
+        throw new IllegalStateException("رد القائمة غير متوقع: " + action);
+    }
+
+    private JSONObject request(String action, String extraKey, String extraValue) throws Exception {
+        Object response = requestValue(action, extraKey, extraValue);
+        if (response instanceof JSONObject) return (JSONObject) response;
+        throw new IllegalStateException("رد الخادم غير متوقع");
+    }
+
+    private Object requestValue(String action, String extraKey, String extraValue) throws Exception {
+        Uri.Builder builder = Uri.parse(base + "/player_api.php")
+                .buildUpon()
+                .appendQueryParameter("username", username)
+                .appendQueryParameter("password", password);
+        if (action != null) builder.appendQueryParameter("action", action);
+        if (extraKey != null) builder.appendQueryParameter(extraKey, extraValue);
+        HttpURLConnection connection = (HttpURLConnection) new URL(builder.build().toString()).openConnection();
+        connection.setConnectTimeout(15000);
+        connection.setReadTimeout(30000);
+        connection.setRequestProperty("User-Agent", "StreamHubTV/0.2 Android");
+        try {
+            int code = connection.getResponseCode();
+            if (code < 200 || code >= 300) throw new IllegalStateException("الخادم أعاد HTTP " + code);
+            StringBuilder body = new StringBuilder();
+            try (InputStream in = connection.getInputStream();
+                 BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
+                char[] buffer = new char[8192];
+                int read;
+                while ((read = reader.read(buffer)) != -1) body.append(buffer, 0, read);
+            }
+            String text = body.toString().trim();
+            if (text.startsWith("[")) return new JSONArray(text);
+            return new JSONObject(text);
+        } finally { connection.disconnect(); }
+    }
+
+    static String string(JSONObject o, String key, String fallback) {
+        Object value = o.opt(key);
+        return value == null || JSONObject.NULL.equals(value) ? fallback : String.valueOf(value);
+    }
+
+    private static String segment(String s) {
+        return Uri.encode(s, "");
+    }
+
+    private static String extension(String value, String fallback) {
+        if (value == null || value.trim().isEmpty()) return fallback;
+        String clean = value.trim().replace(".", "");
+        return clean.matches("[A-Za-z0-9]{1,8}") ? clean : fallback;
+    }
+}
