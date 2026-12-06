@@ -570,11 +570,11 @@ public class MainActivity extends Activity {
         posterAdapter = new PosterAdapter(this);
         grid.setAdapter(posterAdapter);
         grid.setOnItemClickListener((parent, view, position, id) -> selectEntry(visibleEntries.get(position)));
-        grid.setOnKeyListener((view, event) -> {
+        grid.setOnKeyListener((view, keyCode, event) -> {
             if (event.getAction() == KeyEvent.ACTION_UP && event.getRepeatCount() == 0
-                    && (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_CENTER
-                    || event.getKeyCode() == KeyEvent.KEYCODE_ENTER
-                    || event.getKeyCode() == KeyEvent.KEYCODE_NUMPAD_ENTER)) {
+                    && (keyCode == KeyEvent.KEYCODE_DPAD_CENTER
+                    || keyCode == KeyEvent.KEYCODE_ENTER
+                    || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)) {
                 int selected = grid.getSelectedItemPosition();
                 if (selected >= 0 && selected < visibleEntries.size()) {
                     selectEntry(visibleEntries.get(selected));
@@ -1329,11 +1329,11 @@ public class MainActivity extends Activity {
             card.setBackground(posterCardSelector());
             card.setFocusable(true); card.setClickable(true); card.setClipToOutline(true);
             card.setOnClickListener(v -> selectEntry(entry));
-            card.setOnKeyListener((view, event) -> {
+            card.setOnKeyListener((view, keyCode, event) -> {
                 if (event.getAction() == KeyEvent.ACTION_UP && event.getRepeatCount() == 0
-                        && (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_CENTER
-                        || event.getKeyCode() == KeyEvent.KEYCODE_ENTER
-                        || event.getKeyCode() == KeyEvent.KEYCODE_NUMPAD_ENTER)) {
+                        && (keyCode == KeyEvent.KEYCODE_DPAD_CENTER
+                        || keyCode == KeyEvent.KEYCODE_ENTER
+                        || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)) {
                     view.performClick();
                     return true;
                 }
