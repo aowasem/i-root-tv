@@ -2073,7 +2073,7 @@ public class MainActivity extends Activity {
         try {
             pendingResumePositionMs = resumePosition;
             pendingResumeUrl = resumePosition > 0 ? url : "";
-            player.pause();
+            if (resumePosition > 0) player.pause();
             player.setMediaItem(MediaItem.fromUri(url));
             player.prepare();
             if (resumePosition <= 0) player.play();
