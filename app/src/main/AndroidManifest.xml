@@ -6,8 +6,8 @@
     <application
         android:allowBackup="false"
         android:banner="@drawable/tv_banner"
-        android:icon="@drawable/app_icon"
-        android:label="StreamHub IPTV"
+        android:icon="@drawable/iroot_tv_logo"
+        android:label="i-root tv"
         android:theme="@style/AppTheme"
         android:usesCleartextTraffic="true">
         <activity

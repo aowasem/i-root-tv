@@ -17,14 +17,15 @@ import java.util.Iterator;
 import java.util.List;
 
 final class XtreamClient {
-    private final String base, username, password;
+    private final String base, username, password, liveExtension;
 
-    XtreamClient(String server, String username, String password) {
+    XtreamClient(String server, String username, String password, String liveExtension) {
         String cleaned = server.trim();
         while (cleaned.endsWith("/")) cleaned = cleaned.substring(0, cleaned.length() - 1);
         this.base = cleaned;
         this.username = username;
         this.password = password;
+        this.liveExtension = "m3u8".equalsIgnoreCase(liveExtension) ? "m3u8" : "ts";
     }
 
     JSONObject authenticate() throws Exception {
@@ -79,7 +80,7 @@ final class XtreamClient {
 
     String playbackUrl(MediaCatalog.Entry entry) {
         String path;
-        if (MediaCatalog.LIVE.equals(entry.kind)) path = "live/" + segment(username) + "/" + segment(password) + "/" + segment(entry.id) + ".ts";
+        if (MediaCatalog.LIVE.equals(entry.kind)) path = "live/" + segment(username) + "/" + segment(password) + "/" + segment(entry.id) + "." + liveExtension;
         else if (MediaCatalog.MOVIE.equals(entry.kind)) path = "movie/" + segment(username) + "/" + segment(password) + "/" + segment(entry.id) + "." + extension(entry.extension, "mp4");
         else path = "series/" + segment(username) + "/" + segment(password) + "/" + segment(entry.id) + "." + extension(entry.extension, "mp4");
         return base + "/" + path;
@@ -142,7 +143,7 @@ final class XtreamClient {
         HttpURLConnection connection = (HttpURLConnection) new URL(builder.build().toString()).openConnection();
         connection.setConnectTimeout(15000);
         connection.setReadTimeout(30000);
-        connection.setRequestProperty("User-Agent", "StreamHubTV/0.2 Android");
+        connection.setRequestProperty("User-Agent", "i-root-tv/0.4 AndroidTV");
         try {
             int code = connection.getResponseCode();
             if (code < 200 || code >= 300) throw new IllegalStateException("الخادم أعاد HTTP " + code);
