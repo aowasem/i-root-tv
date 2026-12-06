@@ -2049,10 +2049,10 @@ public class MainActivity extends Activity {
         try {
             pendingResumePositionMs = resumePosition;
             pendingResumeUrl = resumePosition > 0 ? url : "";
-            if (resumePosition > 0) player.pause();
-            else player.play();
+            player.pause();
             player.setMediaItem(MediaItem.fromUri(url));
             player.prepare();
+            if (resumePosition <= 0) player.play();
         } catch (RuntimeException error) {
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             currentScreen = alreadyOnPlayer ? "player" : previousScreen;
@@ -2794,7 +2794,6 @@ public class MainActivity extends Activity {
         persistPlaybackPosition();
         playerUiHandler.removeCallbacks(hidePlayerControlsTask);
         playerUiHandler.removeCallbacks(updatePlaybackProgressTask);
-        playerUiHandler.removeCallbacks(persistPlaybackPositionTask);
         playerUiHandler.removeCallbacks(nextAdhanSceneTask);
         if (adhanShowing) hidePrayerAdhan();
         if (player != null) player.release();
