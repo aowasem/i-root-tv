@@ -23,10 +23,17 @@ final class MediaCatalog {
     }
 
     static final class Episode {
-        final String id, name, extension, season;
-        Episode(String id, String name, String extension, String season) {
+        final String id, name, extension, season, duration;
+        final int episodeNumber;
+        Episode(String id, String name, String extension, String season, int episodeNumber, String duration) {
             this.id = id; this.name = name; this.extension = extension; this.season = season;
+            this.episodeNumber = episodeNumber; this.duration = duration;
         }
+    }
+
+    static final class Details {
+        String plot = "", genre = "", director = "", cast = "", releaseDate = "", rating = "", cover = "";
+        final List<Episode> episodes = new ArrayList<>();
     }
 
     final List<Category> liveCategories = new ArrayList<>();
