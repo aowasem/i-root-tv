@@ -13,8 +13,11 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 
 final class XtreamClient {
     private final String base, username, password, liveExtension;
@@ -55,27 +58,73 @@ final class XtreamClient {
         try { entries.addAll(entries(entriesAction, kind)); } catch (Exception ignored) { }
     }
 
-    List<MediaCatalog.Episode> seriesEpisodes(String seriesId) throws Exception {
-        JSONObject root = request("get_series_info", "series_id", seriesId);
+    MediaCatalog.Details mediaDetails(MediaCatalog.Entry entry) throws Exception {
+        boolean series = MediaCatalog.SERIES.equals(entry.kind);
+        JSONObject root = request(series ? "get_series_info" : "get_vod_info",
+                series ? "series_id" : "vod_id", entry.id);
+        MediaCatalog.Details details = new MediaCatalog.Details();
+        JSONObject info = root.optJSONObject("info");
+        if (info == null) info = root;
+        details.plot = firstNonEmpty(info, "plot", "description", "overview");
+        details.genre = firstNonEmpty(info, "genre", "category");
+        details.director = firstNonEmpty(info, "director");
+        details.cast = firstNonEmpty(info, "cast", "actors");
+        details.releaseDate = firstNonEmpty(info, "releasedate", "release_date", "releaseDate", "year");
+        details.rating = firstNonEmpty(info, "rating", "rating_5based");
+        details.cover = resolveImageUrl(firstNonEmpty(info, "movie_image", "cover_big", "cover", "stream_icon"));
+        if (!series) return details;
+
         JSONObject episodesBySeason = root.optJSONObject("episodes");
-        List<MediaCatalog.Episode> result = new ArrayList<>();
-        if (episodesBySeason == null) return result;
-        Iterator<String> seasons = episodesBySeason.keys();
-        while (seasons.hasNext()) {
-            String season = seasons.next();
+        if (episodesBySeason == null) return details;
+        List<String> seasons = new ArrayList<>();
+        Iterator<String> keys = episodesBySeason.keys();
+        while (keys.hasNext()) seasons.add(keys.next());
+        Collections.sort(seasons, (a, b) -> Integer.compare(seasonNumber(a), seasonNumber(b)));
+        for (String season : seasons) {
             JSONArray episodes = episodesBySeason.optJSONArray(season);
             if (episodes == null) continue;
             for (int i = 0; i < episodes.length(); i++) {
-                JSONObject e = episodes.optJSONObject(i);
-                if (e == null) continue;
-                String id = string(e, "id", string(e, "episode_id", ""));
+                JSONObject episode = episodes.optJSONObject(i);
+                if (episode == null) continue;
+                String id = string(episode, "id", string(episode, "episode_id", ""));
                 if (id.isEmpty()) continue;
-                String name = string(e, "title", "الحلقة " + (i + 1));
-                String ext = string(e, "container_extension", "mp4");
-                result.add(new MediaCatalog.Episode(id, name, ext, season));
+                String name = firstNonEmpty(episode, "title", "name");
+                if (name.isEmpty()) name = "الحلقة " + (i + 1);
+                String ext = string(episode, "container_extension", "mp4");
+                int number = integer(episode, "episode_num", i + 1);
+                String duration = firstNonEmpty(episode, "duration", "duration_secs");
+                JSONObject episodeInfo = episode.optJSONObject("info");
+                if (duration.isEmpty() && episodeInfo != null) duration = firstNonEmpty(episodeInfo, "duration", "duration_secs");
+                if (duration.matches("\\d+")) duration = formatDuration(duration);
+                details.episodes.add(new MediaCatalog.Episode(id, name, ext, season, number, duration));
             }
         }
-        return result;
+        Collections.sort(details.episodes, Comparator
+                .comparingInt((MediaCatalog.Episode e) -> seasonNumber(e.season))
+                .thenComparingInt(e -> e.episodeNumber));
+        return details;
+    }
+
+    private static int integer(JSONObject object, String key, int fallback) {
+        Object value = object.opt(key);
+        try { return value instanceof Number ? ((Number) value).intValue() : Integer.parseInt(String.valueOf(value)); }
+        catch (Exception ignored) { return fallback; }
+    }
+
+    private static int seasonNumber(String season) {
+        if (season == null) return 0;
+        String digits = season.replaceAll("[^0-9]", "");
+        try { return digits.isEmpty() ? 0 : Integer.parseInt(digits); }
+        catch (Exception ignored) { return 0; }
+    }
+
+    private static String formatDuration(String secondsText) {
+        try {
+            long seconds = Long.parseLong(secondsText);
+            long hours = seconds / 3600, minutes = (seconds % 3600) / 60, remainder = seconds % 60;
+            return hours > 0 ? String.format(Locale.US, "%02d:%02d:%02d", hours, minutes, remainder)
+                    : String.format(Locale.US, "%02d:%02d", minutes, remainder);
+        } catch (Exception ignored) { return secondsText; }
     }
 
     String playbackUrl(MediaCatalog.Entry entry) {
