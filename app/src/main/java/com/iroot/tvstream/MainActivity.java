@@ -665,7 +665,7 @@ public class MainActivity extends Activity {
     private void togglePreviews() {
         boolean enabled = !appPrefs.getBoolean("previews", true);
         appPrefs.edit().putBoolean("previews", enabled).apply();
-        posterCache.clear(); showSettings();
+        posterCache.evictAll(); showSettings();
     }
 
     private void chooseLiveFormat() {
