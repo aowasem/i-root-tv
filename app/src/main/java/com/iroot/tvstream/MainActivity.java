@@ -2012,6 +2012,31 @@ public class MainActivity extends Activity {
 
     // PLAYER ----------------------------------------------------------------
     private boolean play(String url, String title) {
+        long savedPosition = savedPlaybackPosition(url);
+        boolean alreadyOnPlayer = "player".equals(currentScreen);
+        if (!alreadyOnPlayer && savedPosition > 0) {
+            AlertDialog dialog = new AlertDialog.Builder(this)
+                    .setTitle("استكمال المشاهدة؟")
+                    .setMessage("تم حفظ موضع " + formatPlaybackTime(savedPosition)
+                            + ". اختر الاستكمال أو البدء من البداية.")
+                    .setPositiveButton("استكمال", (d, which) -> play(url, title, savedPosition))
+                    .setNegativeButton("ابدأ من البداية", (d, which) -> {
+                        clearSavedPlaybackPosition(url);
+                        play(url, title, 0);
+                    })
+                    .setNeutralButton("إلغاء", null)
+                    .create();
+            dialog.setOnShowListener(d -> {
+                Button restart = dialog.getButton(AlertDialog.BUTTON_NEGATIVE);
+                if (restart != null) restart.requestFocus();
+            });
+            dialog.show();
+            return true;
+        }
+        return play(url, title, alreadyOnPlayer ? savedPosition : 0);
+    }
+
+    private boolean play(String url, String title, long resumePosition) {
         boolean alreadyOnPlayer = "player".equals(currentScreen);
         if (!alreadyOnPlayer) {
             previousScreen = currentScreen;
@@ -2045,7 +2070,6 @@ public class MainActivity extends Activity {
         awaitingAdhanResume = false;
         currentScreen = "player";
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        long resumePosition = savedPlaybackPosition(url);
         try {
             pendingResumePositionMs = resumePosition;
             pendingResumeUrl = resumePosition > 0 ? url : "";
