@@ -4,7 +4,7 @@ plugins {
 
 android {
     namespace = "com.iroot.tvstream"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.iroot.tvstream"

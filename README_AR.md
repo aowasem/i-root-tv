@@ -21,9 +21,9 @@
 
 ## البناء اليدوي
 
-افتح مجلد `TVStreamPlayer` في Android Studio، وثبّت Android SDK Platform 35، ثم نفّذ Gradle Sync وابنِ نسخة Debug من قائمة Build.
+افتح مجلد `TVStreamPlayer` في Android Studio، وثبّت Android SDK Platform 36، ثم نفّذ Gradle Sync وابنِ نسخة Debug من قائمة Build.
 
-الإعدادات الحالية: `minSdk 23` و`targetSdk 35`. الحزمة تحتوي على ملفات المصدر وWorkflow للبناء، وليست APK مبنياً.
+الإعدادات الحالية: `compileSdk 36` و`minSdk 23` و`targetSdk 35`. الحزمة تحتوي على ملفات المصدر وWorkflow للبناء، وليست APK مبنياً.
 
 ## ملاحظات
 
