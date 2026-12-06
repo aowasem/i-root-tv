@@ -14,8 +14,8 @@ android {
         applicationId = "com.iroot.tvstream"
         minSdk = 23
         targetSdk = 35
-        versionCode = 18
-        versionName = "0.12.6"
+        versionCode = 19
+        versionName = "0.12.7"
     }
 
     signingConfigs {
