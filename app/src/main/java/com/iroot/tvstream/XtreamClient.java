@@ -114,7 +114,10 @@ final class XtreamClient {
             if (id.isEmpty()) continue;
             String name = string(o, "name", string(o, "title", "بدون اسم"));
             String categoryId = string(o, "category_id", "");
-            String icon = string(o, MediaCatalog.SERIES.equals(kind) ? "cover" : "stream_icon", "");
+            String icon = MediaCatalog.SERIES.equals(kind)
+                    ? firstNonEmpty(o, "cover_big", "cover", "stream_icon", "icon")
+                    : firstNonEmpty(o, "stream_icon", "cover_big", "cover", "icon");
+            icon = resolveImageUrl(icon);
             String ext = string(o, "container_extension", "");
             result.add(new MediaCatalog.Entry(kind, id, categoryId, name, icon, ext));
         }
@@ -163,6 +166,23 @@ final class XtreamClient {
     static String string(JSONObject o, String key, String fallback) {
         Object value = o.opt(key);
         return value == null || JSONObject.NULL.equals(value) ? fallback : String.valueOf(value);
+    }
+
+    private static String firstNonEmpty(JSONObject o, String... keys) {
+        for (String key : keys) {
+            String value = string(o, key, "").trim();
+            if (!value.isEmpty() && !"null".equalsIgnoreCase(value)) return value;
+        }
+        return "";
+    }
+
+    private String resolveImageUrl(String image) {
+        if (image == null || image.trim().isEmpty()) return "";
+        String value = image.trim();
+        if (value.startsWith("https://") || value.startsWith("http://")) return value;
+        if (value.startsWith("//")) return (base.startsWith("https://") ? "https:" : "http:") + value;
+        if (value.startsWith("/")) return base + value;
+        return base + "/" + value;
     }
 
     private static String segment(String s) {

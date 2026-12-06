@@ -29,6 +29,7 @@ import android.text.TextWatcher;
 import android.text.style.ForegroundColorSpan;
 import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -47,6 +48,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -61,6 +63,7 @@ import androidx.media3.ui.PlayerView;
 import org.json.JSONObject;
 
 import java.io.InputStream;
+import java.io.ByteArrayOutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
@@ -103,11 +106,21 @@ public class MainActivity extends Activity {
     private PlayerView playerView;
     private FrameLayout playerScreen;
     private LinearLayout playerControls;
+    private LinearLayout playerButtonsRow;
     private Button previousEpisodeButton;
     private Button playPauseButton;
     private Button nextEpisodeButton;
+    private SeekBar playbackSeekBar;
+    private TextView playbackTimeLabel;
     private final Handler playerUiHandler = new Handler(Looper.getMainLooper());
     private final Runnable hidePlayerControlsTask = this::hidePlayerControls;
+    private final Runnable updatePlaybackProgressTask = new Runnable() {
+        @Override public void run() {
+            if (!playerControlsVisible || playbackSeekBar == null || player == null) return;
+            updatePlaybackProgress();
+            playerUiHandler.postDelayed(this, 500);
+        }
+    };
     private final List<MediaCatalog.Episode> activeEpisodes = new ArrayList<>();
     private String activeSeriesTitle = "";
     private int activeEpisodeIndex = -1;
@@ -557,6 +570,19 @@ public class MainActivity extends Activity {
         posterAdapter = new PosterAdapter(this);
         grid.setAdapter(posterAdapter);
         grid.setOnItemClickListener((parent, view, position, id) -> selectEntry(visibleEntries.get(position)));
+        grid.setOnKeyListener((view, event) -> {
+            if (event.getAction() == KeyEvent.ACTION_UP && event.getRepeatCount() == 0
+                    && (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_CENTER
+                    || event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                    || event.getKeyCode() == KeyEvent.KEYCODE_NUMPAD_ENTER)) {
+                int selected = grid.getSelectedItemPosition();
+                if (selected >= 0 && selected < visibleEntries.size()) {
+                    selectEntry(visibleEntries.get(selected));
+                    return true;
+                }
+            }
+            return false;
+        });
         grid.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
                 if (view != null) view.setSelected(true);
@@ -925,7 +951,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams scrollp = new LinearLayout.LayoutParams(-1, 0, 1);
         scrollp.topMargin = dp(14); appRoot.addView(scroll, scrollp);
         GridLayout cards = new GridLayout(this);
-        cards.setColumnCount(wideLayout ? 4 : 2);
+        cards.setColumnCount(wideLayout ? 3 : 2);
         cards.setUseDefaultMargins(false);
         scroll.addView(cards);
         addSettingCard(cards, "⟳", "تحديث المكتبة", "جلب آخر القنوات والأفلام", BLUE, this::refreshCatalog);
@@ -935,7 +961,7 @@ public class MainActivity extends Activity {
         addSettingCard(cards, "☆", "إدارة المفضلة", appPrefs.getStringSet("favorites", new HashSet<>()).size() + " عنصر", MINT, this::clearFavorites);
         addSettingCard(cards, "♙", "الحساب", "تغيير بيانات الاشتراك", BLUE, this::changeAccount);
         addSettingCard(cards, "◷", "مواقيت الصلاة", appPrefs.getString("prayer_city", "اختر المدينة"), PURPLE, () -> showPrayerSettings(false));
-        addSettingCard(cards, "i", "عن التطبيق", "i-root tv  •  0.8.0", PURPLE, this::about);
+        addSettingCard(cards, "i", "عن التطبيق", "i-root tv  •  0.9.0", PURPLE, this::about);
         setContentView(appRoot);
         if (cards.getChildCount() > 0) cards.getChildAt(0).requestFocus();
     }
@@ -952,7 +978,10 @@ public class MainActivity extends Activity {
         card.addView(text(title, 17, Color.WHITE, true), new LinearLayout.LayoutParams(-1, dp(34)));
         card.addView(text(subtitle, 12, 0xFFE4E9F1, false), new LinearLayout.LayoutParams(-1, dp(28)));
         GridLayout.LayoutParams p = new GridLayout.LayoutParams();
-        p.width = wideLayout ? dp(260) : dp(154); p.height = dp(145);
+        int columns = wideLayout ? 3 : 2;
+        int horizontalContent = getResources().getConfiguration().screenWidthDp - 56;
+        int cardWidth = Math.max(0, (horizontalContent - columns * 14) / columns);
+        p.width = dp(cardWidth); p.height = dp(145);
         p.setMargins(dp(7), dp(7), dp(7), dp(7)); parent.addView(card, p);
         card.setOnClickListener(v -> action.run()); setFocusAnimation(card, color);
     }
@@ -1029,6 +1058,11 @@ public class MainActivity extends Activity {
             playerScreen.addView(playerControls, createPlayerControlsLayoutParams());
             setContentView(playerScreen);
             playerView.requestFocus();
+            playerView.setClickable(true);
+            playerView.setOnTouchListener((view, event) -> {
+                if (event.getAction() == MotionEvent.ACTION_UP) showPlayerControls(false);
+                return false;
+            });
         }
 
         currentTitle = title;
@@ -1049,19 +1083,60 @@ public class MainActivity extends Activity {
 
         updateEpisodeButtons();
         updatePlayPauseButton();
-        if (alreadyOnPlayer && playerControlsVisible) showPlayerControls(false);
+        showPlayerControls(false);
         return true;
     }
 
     private void buildPlayerControls() {
         playerControls = new LinearLayout(this);
-        playerControls.setOrientation(LinearLayout.HORIZONTAL);
+        playerControls.setOrientation(LinearLayout.VERTICAL);
         playerControls.setGravity(Gravity.CENTER);
         playerControls.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         playerControls.setPadding(dp(12), dp(8), dp(12), dp(8));
         playerControls.setBackground(rounded(0xEE150F27, 18));
         playerControls.setVisibility(View.GONE);
         playerControls.setFocusable(false);
+
+        LinearLayout progressRow = new LinearLayout(this);
+        progressRow.setGravity(Gravity.CENTER_VERTICAL);
+        playbackTimeLabel = text("00:00 / --:--", 12, Color.WHITE, false);
+        playbackTimeLabel.setGravity(Gravity.CENTER);
+        progressRow.addView(playbackTimeLabel, new LinearLayout.LayoutParams(dp(112), dp(32)));
+        playbackSeekBar = new SeekBar(this);
+        playbackSeekBar.setMax(1000);
+        if (Build.VERSION.SDK_INT >= 21) {
+            playbackSeekBar.setProgressTintList(ColorStateList.valueOf(MINT));
+            playbackSeekBar.setThumbTintList(ColorStateList.valueOf(Color.WHITE));
+            playbackSeekBar.setProgressBackgroundTintList(ColorStateList.valueOf(0xFF716680));
+        }
+        progressRow.addView(playbackSeekBar, new LinearLayout.LayoutParams(0, dp(36), 1));
+        playerControls.addView(progressRow, new LinearLayout.LayoutParams(-1, dp(40)));
+        playbackSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (fromUser && player != null) {
+                    long duration = player.getDuration();
+                    if (duration > 0 && duration != androidx.media3.common.C.TIME_UNSET)
+                        playbackTimeLabel.setText(formatPlaybackTime(duration * progress / seekBar.getMax()) + " / " + formatPlaybackTime(duration));
+                }
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) {
+                playerUiHandler.removeCallbacks(updatePlaybackProgressTask);
+            }
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {
+                if (player != null && player.isCurrentMediaItemSeekable()) {
+                    long duration = player.getDuration();
+                    if (duration > 0 && duration != androidx.media3.common.C.TIME_UNSET)
+                        player.seekTo(duration * seekBar.getProgress() / seekBar.getMax());
+                }
+                showPlayerControls(false);
+            }
+        });
+
+        playerButtonsRow = new LinearLayout(this);
+        playerButtonsRow.setOrientation(LinearLayout.HORIZONTAL);
+        playerButtonsRow.setGravity(Gravity.CENTER);
+        playerButtonsRow.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        playerControls.addView(playerButtonsRow, new LinearLayout.LayoutParams(-1, dp(58)));
 
         previousEpisodeButton = playbackButton(wideLayout ? "⏮  السابق" : "⏮", "الحلقة السابقة");
         Button rewindButton = playbackButton(wideLayout ? "−10 ث" : "−10", "تأخير 10 ثوانٍ");
@@ -1102,7 +1177,7 @@ public class MainActivity extends Activity {
         button.setTextSize(15);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(54), 1);
         params.setMargins(dp(4), 0, dp(4), 0);
-        playerControls.addView(button, params);
+        playerButtonsRow.addView(button, params);
         button.setOnFocusChangeListener((view, focused) -> {
             button.setBackground(focused ? outlined(TILE, Color.WHITE, 2) : rounded(TILE, 12));
             button.setElevation(focused ? dp(8) : dp(2));
@@ -1112,8 +1187,10 @@ public class MainActivity extends Activity {
     }
 
     private FrameLayout.LayoutParams createPlayerControlsLayoutParams() {
+        int usableScreenWidth = Math.max(dp(320), dp(getResources().getConfiguration().screenWidthDp - 64));
+        int controlsWidth = wideLayout ? Math.min(dp(960), usableScreenWidth) : ViewGroup.LayoutParams.MATCH_PARENT;
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
-                wideLayout ? dp(900) : ViewGroup.LayoutParams.MATCH_PARENT, dp(72),
+                controlsWidth, dp(138),
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         params.setMargins(dp(20), 0, dp(20), dp(30));
         return params;
@@ -1126,7 +1203,10 @@ public class MainActivity extends Activity {
         playerControls.setAlpha(1f);
         updateEpisodeButtons();
         updatePlayPauseButton();
+        updatePlaybackProgress();
         if (focusPlayButton && playPauseButton != null) playPauseButton.requestFocus();
+        playerUiHandler.removeCallbacks(updatePlaybackProgressTask);
+        playerUiHandler.post(updatePlaybackProgressTask);
         schedulePlayerControlsHide();
     }
 
@@ -1137,9 +1217,35 @@ public class MainActivity extends Activity {
 
     private void hidePlayerControls() {
         playerUiHandler.removeCallbacks(hidePlayerControlsTask);
+        playerUiHandler.removeCallbacks(updatePlaybackProgressTask);
         playerControlsVisible = false;
         if (playerControls != null) playerControls.setVisibility(View.GONE);
         if ("player".equals(currentScreen) && playerView != null) playerView.requestFocus();
+    }
+
+    private void updatePlaybackProgress() {
+        if (player == null || playbackSeekBar == null || playbackTimeLabel == null) return;
+        long duration = player.getDuration();
+        long position = Math.max(0, player.getCurrentPosition());
+        boolean seekable = player.isCurrentMediaItemSeekable()
+                && duration > 0 && duration != androidx.media3.common.C.TIME_UNSET;
+        playbackSeekBar.setEnabled(seekable);
+        if (!seekable) {
+            playbackTimeLabel.setText(player.isCurrentMediaItemLive() ? "بث مباشر" : formatPlaybackTime(position) + " / --:--");
+            playbackSeekBar.setProgress(0);
+            return;
+        }
+        if (!playbackSeekBar.isPressed()) playbackSeekBar.setProgress((int) Math.min(1000, position * 1000L / duration));
+        playbackTimeLabel.setText(formatPlaybackTime(position) + " / " + formatPlaybackTime(duration));
+    }
+
+    private String formatPlaybackTime(long milliseconds) {
+        long seconds = Math.max(0, milliseconds / 1000);
+        long hours = seconds / 3600;
+        long minutes = (seconds % 3600) / 60;
+        long remaining = seconds % 60;
+        return hours > 0 ? String.format(Locale.ROOT, "%d:%02d:%02d", hours, minutes, remaining)
+                : String.format(Locale.ROOT, "%02d:%02d", minutes, remaining);
     }
 
     private void updatePlayPauseButton() {
@@ -1196,6 +1302,7 @@ public class MainActivity extends Activity {
 
     private void closePlayback() {
         playerUiHandler.removeCallbacks(hidePlayerControlsTask);
+        playerUiHandler.removeCallbacks(updatePlaybackProgressTask);
         player.pause(); player.clearMediaItems();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         playerControlsVisible = false;
@@ -1222,6 +1329,16 @@ public class MainActivity extends Activity {
             card.setBackground(posterCardSelector());
             card.setFocusable(true); card.setClickable(true); card.setClipToOutline(true);
             card.setOnClickListener(v -> selectEntry(entry));
+            card.setOnKeyListener((view, event) -> {
+                if (event.getAction() == KeyEvent.ACTION_UP && event.getRepeatCount() == 0
+                        && (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_CENTER
+                        || event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                        || event.getKeyCode() == KeyEvent.KEYCODE_NUMPAD_ENTER)) {
+                    view.performClick();
+                    return true;
+                }
+                return false;
+            });
             FrameLayout posterFrame = new FrameLayout(context);
             int posterHeight = wideLayout ? dp(228) : dp(185);
             card.addView(posterFrame, new LinearLayout.LayoutParams(-1, posterHeight));
@@ -1271,22 +1388,31 @@ public class MainActivity extends Activity {
             HttpURLConnection connection = null;
             try {
                 connection = (HttpURLConnection) new URL(address).openConnection();
-                connection.setConnectTimeout(6000); connection.setReadTimeout(8000);
+                connection.setConnectTimeout(10000); connection.setReadTimeout(12000);
                 connection.setInstanceFollowRedirects(true);
-                connection.setRequestProperty("User-Agent", "i-root-tv/0.4 AndroidTV");
-                try (InputStream input = connection.getInputStream()) {
-                    BitmapFactory.Options bounds = new BitmapFactory.Options(); bounds.inJustDecodeBounds = true;
-                    BitmapFactory.decodeStream(input, null, bounds);
-                    connection.disconnect();
-                    connection = (HttpURLConnection) new URL(address).openConnection();
-                    connection.setConnectTimeout(6000); connection.setReadTimeout(8000);
-                    connection.setInstanceFollowRedirects(true);
-                    connection.setRequestProperty("User-Agent", "i-root-tv/0.4 AndroidTV");
-                    BitmapFactory.Options sample = new BitmapFactory.Options();
-                    int ratio = Math.min(bounds.outWidth / 420, bounds.outHeight / 640);
-                    sample.inSampleSize = Math.max(1, ratio);
-                    try (InputStream imageStream = connection.getInputStream()) {
-                        bitmap = BitmapFactory.decodeStream(imageStream, null, sample);
+                connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android TV) i-root-tv/0.9.0");
+                connection.setRequestProperty("Accept", "image/avif,image/webp,image/*,*/*;q=0.8");
+                int status = connection.getResponseCode();
+                if (status >= 200 && status < 300) {
+                    try (InputStream input = connection.getInputStream();
+                         ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
+                        byte[] chunk = new byte[16 * 1024];
+                        int count;
+                        int total = 0;
+                        while ((count = input.read(chunk)) != -1) {
+                            total += count;
+                            if (total > 12 * 1024 * 1024) throw new IllegalStateException("Poster is too large");
+                            bytes.write(chunk, 0, count);
+                        }
+                        byte[] data = bytes.toByteArray();
+                        BitmapFactory.Options bounds = new BitmapFactory.Options();
+                        bounds.inJustDecodeBounds = true;
+                        BitmapFactory.decodeByteArray(data, 0, data.length, bounds);
+                        if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                            BitmapFactory.Options sample = new BitmapFactory.Options();
+                            sample.inSampleSize = Math.max(1, Math.min(bounds.outWidth / 420, bounds.outHeight / 640));
+                            bitmap = BitmapFactory.decodeByteArray(data, 0, data.length, sample);
+                        }
                     }
                 }
             } catch (Exception ignored) { }
@@ -1489,6 +1615,21 @@ public class MainActivity extends Activity {
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if ("content".equals(currentScreen) && posterGrid != null && posterGrid.hasFocus()
+                && event.getAction() == KeyEvent.ACTION_UP && event.getRepeatCount() == 0
+                && (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_CENTER
+                || event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                || event.getKeyCode() == KeyEvent.KEYCODE_NUMPAD_ENTER)) {
+            int selected = posterGrid.getSelectedItemPosition();
+            if (selected < 0 || selected >= visibleEntries.size()) {
+                View focused = posterGrid.findFocus();
+                if (focused != null) selected = posterGrid.getPositionForView(focused);
+            }
+            if (selected >= 0 && selected < visibleEntries.size()) {
+                selectEntry(visibleEntries.get(selected));
+                return true;
+            }
+        }
         if ("player".equals(currentScreen) && !closeDialogShowing
                 && event.getAction() == KeyEvent.ACTION_DOWN) {
             int key = event.getKeyCode();
