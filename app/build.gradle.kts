@@ -14,8 +14,8 @@ android {
         applicationId = "com.iroot.tvstream"
         minSdk = 23
         targetSdk = 35
-        versionCode = 23
-        versionName = "0.13.1"
+        versionCode = 24
+        versionName = "0.13.2"
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a")
         }
