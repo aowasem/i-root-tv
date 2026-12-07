@@ -1965,7 +1965,7 @@ public class MainActivity extends Activity {
         addSettingCard(cards, "☆", "إدارة المفضلة", appPrefs.getStringSet("favorites", new HashSet<>()).size() + " عنصر", MINT, this::clearFavorites);
         addSettingCard(cards, "♙", "الحساب", "تغيير بيانات الاشتراك", BLUE, this::changeAccount);
         addSettingCard(cards, "◷", "مواقيت الصلاة", appPrefs.getString("prayer_city", "اختر المدينة"), PURPLE, () -> showPrayerSettings(false));
-        addSettingCard(cards, "i", "عن التطبيق", "i-root tv  •  0.13.3", PURPLE, this::about);
+        addSettingCard(cards, "i", "عن التطبيق", "i-root tv  •  0.13.4", PURPLE, this::about);
         setContentView(appRoot);
         if (cards.getChildCount() > 0) cards.getChildAt(0).requestFocus();
     }
@@ -2093,7 +2093,9 @@ public class MainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         replacingPlaybackItem = true;
         try {
-            player.setMediaItem(MediaItem.fromUri(url));
+            MediaItem mediaItem = MediaItem.fromUri(url);
+            if (resumePending) player.setMediaItem(mediaItem, pendingResumePositionMs);
+            else player.setMediaItem(mediaItem);
             player.prepare();
             player.play();
             replacingPlaybackItem = false;
@@ -2176,16 +2178,18 @@ public class MainActivity extends Activity {
         long duration = player.getDuration();
         if (duration > 0 && duration != androidx.media3.common.C.TIME_UNSET
                 && position >= Math.max(0L, duration - 15_000L)) {
+            player.seekTo(0L);
             clearSavedPlaybackPosition();
             return;
         }
         if (!player.isCurrentMediaItemSeekable()) {
-            clearSavedPlaybackPosition();
-            Toast.makeText(this, "هذا المصدر لا يسمح بالاستكمال، بدأ التشغيل من البداية.", Toast.LENGTH_LONG).show();
+            // Keep the checkpoint in case a later connection exposes a seekable VOD timeline.
+            resumePending = false;
+            pendingResumePositionMs = 0L;
+            Toast.makeText(this, "مصدر الحلقة لا يسمح بالتقديم لهذا الموضع.", Toast.LENGTH_LONG).show();
             return;
         }
         player.seekTo(position);
-        saveCurrentPlaybackPosition();
     }
 
     private void saveCurrentPlaybackPosition() {
