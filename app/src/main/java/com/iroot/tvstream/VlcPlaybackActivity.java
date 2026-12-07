@@ -137,6 +137,16 @@ public final class VlcPlaybackActivity extends Activity {
         controls.setBackground(roundRect(0xEE100B1E, 18));
         controls.setVisibility(View.GONE);
 
+        TextView titleLabel = new TextView(this);
+        titleLabel.setText(mediaTitle == null || mediaTitle.isEmpty() ? "VLC • i-root tv" : mediaTitle + "  •  VLC");
+        titleLabel.setTextColor(Color.WHITE);
+        titleLabel.setTextSize(14);
+        titleLabel.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
+        titleLabel.setGravity(Gravity.CENTER);
+        titleLabel.setSingleLine(true);
+        titleLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        controls.addView(titleLabel, new LinearLayout.LayoutParams(-1, dp(24)));
+
         LinearLayout progressRow = new LinearLayout(this);
         progressRow.setGravity(Gravity.CENTER_VERTICAL);
         timeLabel = new TextView(this);
@@ -150,7 +160,6 @@ public final class VlcPlaybackActivity extends Activity {
         seekBar.setId(View.generateViewId());
         seekBar.setMax(1000);
         seekBar.setContentDescription("شريط التقدم");
-        seekBar.setNextFocusDownId(View.generateViewId());
         if (android.os.Build.VERSION.SDK_INT >= 21) {
             seekBar.setProgressTintList(ColorStateList.valueOf(PURPLE));
             seekBar.setThumbTintList(ColorStateList.valueOf(Color.WHITE));
@@ -200,7 +209,7 @@ public final class VlcPlaybackActivity extends Activity {
 
         FrameLayout.LayoutParams controlsParams = new FrameLayout.LayoutParams(
                 Math.min(getResources().getDisplayMetrics().widthPixels - dp(32), dp(980)),
-                dp(126), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+                dp(152), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         controlsParams.bottomMargin = dp(28);
         root.addView(controls, controlsParams);
         setContentView(root);
