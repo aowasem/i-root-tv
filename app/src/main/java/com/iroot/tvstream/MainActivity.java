@@ -84,6 +84,7 @@ import java.util.concurrent.Executors;
 public class MainActivity extends Activity {
     private static final int AUDIO_PICK_REQUEST = 511;
     private static final int IMAGE_PICK_REQUEST = 513;
+    private static final int VLC_PLAYER_REQUEST_CODE = 514;
     private static final int EXACT_ALARM_REQUEST = 512;
     private static final String CATEGORY_RECENT = "__recent__";
     private static final String CATEGORY_FAVORITES = "__favorites__";
@@ -143,6 +144,7 @@ public class MainActivity extends Activity {
     private Button previousEpisodeButton;
     private Button playPauseButton;
     private Button nextEpisodeButton;
+    private Button vlcPlayerButton;
     private SeekBar playbackSeekBar;
     private TextView playbackTimeLabel;
     private final Handler playerUiHandler = new Handler(Looper.getMainLooper());
@@ -1837,6 +1839,15 @@ public class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == VLC_PLAYER_REQUEST_CODE) {
+            if (player != null && "player".equals(currentScreen) && !currentUrl.isEmpty()) {
+                player.prepare();
+                player.pause();
+                updatePlayPauseButton();
+                showPlayerControls(true);
+            }
+            return;
+        }
         if (resultCode != RESULT_OK || data == null) return;
         if (requestCode == AUDIO_PICK_REQUEST && data.getData() != null) {
             Uri audio = data.getData();
@@ -2001,6 +2012,22 @@ public class MainActivity extends Activity {
     }
 
     // PLAYER ----------------------------------------------------------------
+    private void openVlcPlayer() {
+        if (currentUrl == null || currentUrl.isEmpty() || player == null) return;
+        player.pause();
+        player.stop();
+        Intent intent = new Intent(this, VlcPlaybackActivity.class);
+        intent.putExtra(VlcPlaybackActivity.EXTRA_URL, currentUrl);
+        intent.putExtra(VlcPlaybackActivity.EXTRA_TITLE, currentTitle);
+        try {
+            startActivityForResult(intent, VLC_PLAYER_REQUEST_CODE);
+        } catch (RuntimeException error) {
+            player.prepare();
+            player.play();
+            toast("تعذر فتح مشغل VLC على هذا الجهاز.");
+        }
+    }
+
     private boolean play(String url, String title) {
         boolean alreadyOnPlayer = "player".equals(currentScreen);
         if (!alreadyOnPlayer) {
@@ -2013,6 +2040,18 @@ public class MainActivity extends Activity {
             playerScreen.addView(playerView, new FrameLayout.LayoutParams(-1, -1));
             buildPlayerControls();
             playerScreen.addView(playerControls, createPlayerControlsLayoutParams());
+            vlcPlayerButton = actionButton("VLC", 0xFF5A3B84);
+            vlcPlayerButton.setId(View.generateViewId());
+            vlcPlayerButton.setContentDescription("التشغيل باستخدام مشغل VLC");
+            vlcPlayerButton.setTextSize(13);
+            FrameLayout.LayoutParams vlcButtonParams = new FrameLayout.LayoutParams(dp(82), dp(46),
+                    Gravity.TOP | Gravity.RIGHT);
+            vlcButtonParams.topMargin = dp(20);
+            vlcButtonParams.rightMargin = dp(22);
+            playerScreen.addView(vlcPlayerButton, vlcButtonParams);
+            vlcPlayerButton.setNextFocusDownId(playPauseButton.getId());
+            playerView.setNextFocusUpId(vlcPlayerButton.getId());
+            vlcPlayerButton.setOnClickListener(v -> openVlcPlayer());
             setContentView(playerScreen);
             playerView.requestFocus();
             playerView.setClickable(true);
