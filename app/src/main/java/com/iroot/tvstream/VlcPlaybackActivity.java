@@ -2,12 +2,16 @@ package com.iroot.tvstream;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
@@ -43,6 +47,8 @@ public final class VlcPlaybackActivity extends Activity {
     private LibVLC libVLC;
     private MediaPlayer mediaPlayer;
     private VLCVideoLayout videoLayout;
+    private FrameLayout rootContainer;
+    private FrameLayout prayerOverlay;
     private LinearLayout controls;
     private LinearLayout buttonsRow;
     private Button playPauseButton;
@@ -50,11 +56,30 @@ public final class VlcPlaybackActivity extends Activity {
     private TextView timeLabel;
     private TextView statusLabel;
     private boolean controlsVisible;
+    private boolean prayerOverlayVisible;
+    private boolean prayerReceiverRegistered;
+    private boolean pauseWasPlayingForAdhan;
     private boolean consumedCenterUp;
     private long pendingSeekMs = -1L;
     private String mediaUrl = "";
     private String mediaTitle = "";
+    private String currentPrayerName = "الصلاة";
 
+    private final BroadcastReceiver prayerReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (intent == null) return;
+            if (PrayerAlarmReceiver.ACTION_ADHAN_STARTED.equals(intent.getAction())) {
+                currentPrayerName = intent.getStringExtra("prayer_name");
+                if (currentPrayerName == null || currentPrayerName.trim().isEmpty()) currentPrayerName = "الصلاة";
+                pauseWasPlayingForAdhan = mediaPlayer != null && mediaPlayer.isPlaying();
+                if (pauseWasPlayingForAdhan) mediaPlayer.pause();
+                showPrayerOverlay();
+            } else if (PrayerAlarmReceiver.ACTION_ADHAN_FINISHED.equals(intent.getAction())) {
+                hidePrayerOverlay();
+                pauseWasPlayingForAdhan = false;
+            }
+        }
+    };
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable hideControlsTask = this::hideControls;
     private final Runnable updateProgressTask = new Runnable() {
@@ -107,6 +132,7 @@ public final class VlcPlaybackActivity extends Activity {
 
     private void buildScreen() {
         FrameLayout root = new FrameLayout(this);
+        rootContainer = root;
         root.setBackgroundColor(Color.BLACK);
 
         videoLayout = new VLCVideoLayout(this);
@@ -339,6 +365,13 @@ public final class VlcPlaybackActivity extends Activity {
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         int key = event.getKeyCode();
+        if (prayerOverlayVisible) {
+            boolean center = key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER
+                    || key == KeyEvent.KEYCODE_NUMPAD_ENTER;
+            if (center && event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0)
+                showStopAdhanConfirmation();
+            return true;
+        }
         boolean center = key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER
                 || key == KeyEvent.KEYCODE_NUMPAD_ENTER;
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
@@ -400,6 +433,89 @@ public final class VlcPlaybackActivity extends Activity {
         return super.dispatchKeyEvent(event);
     }
 
+    private void showPrayerOverlay() {
+        if (prayerOverlayVisible || rootContainer == null) return;
+        prayerOverlayVisible = true;
+        hideControls();
+        prayerOverlay = new FrameLayout(this);
+        prayerOverlay.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{0xFF120A25, 0xFF06040D, 0xFF291249}));
+        prayerOverlay.setFocusable(true);
+        prayerOverlay.setClickable(true);
+        prayerOverlay.setOnClickListener(v -> showStopAdhanConfirmation());
+
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER);
+        content.setPadding(dp(32), dp(24), dp(32), dp(24));
+        TextView mosque = new TextView(this);
+        mosque.setText("🕌");
+        mosque.setTextSize(64);
+        mosque.setGravity(Gravity.CENTER);
+        content.addView(mosque, new LinearLayout.LayoutParams(-1, dp(100)));
+        TextView title = new TextView(this);
+        title.setText("حان الآن وقت صلاة " + currentPrayerName);
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(30);
+        title.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
+        title.setGravity(Gravity.CENTER);
+        content.addView(title, new LinearLayout.LayoutParams(-1, dp(70)));
+        TextView message = new TextView(this);
+        message.setText("تم إيقاف المشاهدة مؤقتًا أثناء الأذان");
+        message.setTextColor(0xFFD7D0E5);
+        message.setTextSize(18);
+        message.setGravity(Gravity.CENTER);
+        content.addView(message, new LinearLayout.LayoutParams(-1, dp(50)));
+        TextView hint = new TextView(this);
+        hint.setText("اضغط زر المنتصف إذا أردت إيقاف الأذان");
+        hint.setTextColor(MINT);
+        hint.setTextSize(15);
+        hint.setGravity(Gravity.CENTER);
+        content.addView(hint, new LinearLayout.LayoutParams(-1, dp(42)));
+        prayerOverlay.addView(content, new FrameLayout.LayoutParams(-1, -1));
+        rootContainer.addView(prayerOverlay, new FrameLayout.LayoutParams(-1, -1));
+        prayerOverlay.requestFocus();
+    }
+
+    private void hidePrayerOverlay() {
+        if (!prayerOverlayVisible) return;
+        prayerOverlayVisible = false;
+        if (prayerOverlay != null && prayerOverlay.getParent() instanceof ViewGroup)
+            ((ViewGroup) prayerOverlay.getParent()).removeView(prayerOverlay);
+        prayerOverlay = null;
+        if (pauseWasPlayingForAdhan) showControls(true);
+    }
+
+    private void showStopAdhanConfirmation() {
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("إيقاف الأذان؟")
+                .setMessage("هل تريد إيقاف أذان " + currentPrayerName + "؟")
+                .setNegativeButton("لا", null)
+                .setPositiveButton("نعم، إيقاف الأذان", (d, which) -> {
+                    Intent stop = new Intent(this, PrayerAudioService.class)
+                            .setAction(PrayerAlarmReceiver.ACTION_STOP_ADHAN);
+                    try { startService(stop); }
+                    catch (RuntimeException error) { hidePrayerOverlay(); }
+                })
+                .create();
+        dialog.setOnShowListener(d -> {
+            Button no = dialog.getButton(AlertDialog.BUTTON_NEGATIVE);
+            if (no != null) no.requestFocus();
+        });
+        dialog.show();
+    }
+
+    private void registerPrayerReceiver() {
+        if (prayerReceiverRegistered) return;
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(PrayerAlarmReceiver.ACTION_ADHAN_STARTED);
+        filter.addAction(PrayerAlarmReceiver.ACTION_ADHAN_FINISHED);
+        if (Build.VERSION.SDK_INT >= 33)
+            registerReceiver(prayerReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(prayerReceiver, filter);
+        prayerReceiverRegistered = true;
+    }
+
     private void showExitConfirmation() {
         new AlertDialog.Builder(this)
                 .setTitle("العودة للمشغل الأساسي؟")
@@ -452,7 +568,16 @@ public final class VlcPlaybackActivity extends Activity {
         }
     }
 
+    @Override protected void onStart() {
+        super.onStart();
+        registerPrayerReceiver();
+    }
+
     @Override protected void onStop() {
+        if (prayerReceiverRegistered) {
+            unregisterReceiver(prayerReceiver);
+            prayerReceiverRegistered = false;
+        }
         releasePlayer();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         super.onStop();
