@@ -226,6 +226,7 @@ public class MainActivity extends Activity {
     private long playbackStartedElapsedMs;
     private Runnable pendingPlaybackRetry;
     private String currentPlaybackPositionKey = "";
+    private String currentLegacyPlaybackPositionKey = "";
     private long pendingResumePositionMs;
     private boolean resumePending;
     private boolean replacingPlaybackItem;
@@ -833,7 +834,7 @@ public class MainActivity extends Activity {
     private void selectEntry(MediaCatalog.Entry entry) {
         if (MediaCatalog.LIVE.equals(entry.kind)) {
             activeEpisodes.clear(); activeEpisodeIndex = -1; activeSeriesTitle = "";
-                if (play(client.playbackUrl(entry), entry.name)) recordRecent(entry);
+                if (play(client.playbackUrl(entry), entry.name, "")) recordRecent(entry);
         } else loadMediaDetails(entry);
     }
 
@@ -967,7 +968,7 @@ public class MainActivity extends Activity {
             Button playMovie = actionButton("▶   تشغيل الفيلم", MINT);
             LinearLayout.LayoutParams playParams = new LinearLayout.LayoutParams(-1, dp(56));
             playParams.topMargin = dp(10); detailPage.addView(playMovie, playParams);
-            playMovie.setOnClickListener(v -> { if (play(client.playbackUrl(entry), entry.name)) recordRecent(entry); });
+            playMovie.setOnClickListener(v -> { if (play(client.playbackUrl(entry), entry.name, "movie:" + entry.id)) recordRecent(entry); });
             playMovie.requestFocus();
         }
         setContentView(appRoot);
@@ -1964,7 +1965,7 @@ public class MainActivity extends Activity {
         addSettingCard(cards, "☆", "إدارة المفضلة", appPrefs.getStringSet("favorites", new HashSet<>()).size() + " عنصر", MINT, this::clearFavorites);
         addSettingCard(cards, "♙", "الحساب", "تغيير بيانات الاشتراك", BLUE, this::changeAccount);
         addSettingCard(cards, "◷", "مواقيت الصلاة", appPrefs.getString("prayer_city", "اختر المدينة"), PURPLE, () -> showPrayerSettings(false));
-        addSettingCard(cards, "i", "عن التطبيق", "i-root tv  •  0.13.1", PURPLE, this::about);
+        addSettingCard(cards, "i", "عن التطبيق", "i-root tv  •  0.13.3", PURPLE, this::about);
         setContentView(appRoot);
         if (cards.getChildCount() > 0) cards.getChildAt(0).requestFocus();
     }
@@ -2047,7 +2048,7 @@ public class MainActivity extends Activity {
 
     // PLAYER ----------------------------------------------------------------
     // PLAYER ----------------------------------------------------------------
-    private boolean play(String url, String title) {
+    private boolean play(String url, String title, String resumeIdentity) {
         boolean alreadyOnPlayer = "player".equals(currentScreen);
         if (alreadyOnPlayer) saveCurrentPlaybackPosition();
         if (!alreadyOnPlayer) {
@@ -2081,8 +2082,10 @@ public class MainActivity extends Activity {
         playbackStartedElapsedMs = 0L;
         currentTitle = title;
         currentUrl = url;
-        currentPlaybackPositionKey = MediaCatalog.LIVE.equals(currentSection) ? "" : playbackPositionPreferenceKey(url);
-        pendingResumePositionMs = loadSavedPlaybackPosition(currentPlaybackPositionKey);
+        boolean resumableItem = resumeIdentity != null && !resumeIdentity.trim().isEmpty();
+        currentPlaybackPositionKey = resumableItem ? playbackPositionPreferenceKey(resumeIdentity) : "";
+        currentLegacyPlaybackPositionKey = resumableItem ? legacyPlaybackPositionPreferenceKey(url) : "";
+        pendingResumePositionMs = loadSavedPlaybackPosition(currentPlaybackPositionKey, currentLegacyPlaybackPositionKey);
         resumePending = pendingResumePositionMs > 0L;
         pendingDpadSeekMs = -1L;
         awaitingAdhanResume = false;
@@ -2097,6 +2100,7 @@ public class MainActivity extends Activity {
         } catch (RuntimeException error) {
             replacingPlaybackItem = false;
             currentPlaybackPositionKey = "";
+            currentLegacyPlaybackPositionKey = "";
             pendingResumePositionMs = 0L;
             resumePending = false;
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -2110,24 +2114,55 @@ public class MainActivity extends Activity {
         return true;
     }
 
-    private String playbackPositionPreferenceKey(String url) {
+    private String playbackPositionPreferenceKey(String identity) {
+        if (identity == null || identity.trim().isEmpty()) return "";
         try {
+            JSONObject account = vault == null ? null : vault.load();
+            String accountScope = account == null ? "" :
+                    account.optString("server", "") + "|" + account.optString("username", "");
+            String value = accountScope + "|" + identity;
             byte[] digest = MessageDigest.getInstance("SHA-256")
-                    .digest(url.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            StringBuilder key = new StringBuilder("vod_resume_");
-            final char[] hex = "0123456789abcdef".toCharArray();
-            for (byte value : digest) {
-                int v = value & 0xff;
-                key.append(hex[v >>> 4]).append(hex[v & 0x0f]);
-            }
-            return key.toString();
+                    .digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return "vod_resume_" + toHex(digest);
         } catch (Exception ignored) {
-            // Never store provider URLs, which may contain credentials.
-            return "vod_resume_" + Integer.toHexString(url.hashCode());
+            return "";
         }
     }
 
-    private long loadSavedPlaybackPosition(String key) {
+    // v0.13.2 keyed saved positions by the full stream URL. Keep this only
+    // to migrate existing positions once into the stable catalog-item key.
+    private String legacyPlaybackPositionPreferenceKey(String url) {
+        if (url == null || url.isEmpty()) return "";
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(url.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return "vod_resume_" + toHex(digest);
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private String toHex(byte[] digest) {
+        StringBuilder key = new StringBuilder();
+        final char[] hex = "0123456789abcdef".toCharArray();
+        for (byte value : digest) {
+            int v = value & 0xff;
+            key.append(hex[v >>> 4]).append(hex[v & 0x0f]);
+        }
+        return key.toString();
+    }
+
+    private long loadSavedPlaybackPosition(String stableKey, String legacyKey) {
+        if (stableKey == null || stableKey.isEmpty() || appPrefs == null) return 0L;
+        long saved = readSavedPlaybackPosition(stableKey);
+        if (saved > 0L) return saved;
+        if (legacyKey == null || legacyKey.isEmpty() || legacyKey.equals(stableKey)) return 0L;
+        saved = readSavedPlaybackPosition(legacyKey);
+        if (saved > 0L) appPrefs.edit().putLong(stableKey, saved).remove(legacyKey).apply();
+        return saved;
+    }
+
+    private long readSavedPlaybackPosition(String key) {
         if (key == null || key.isEmpty() || appPrefs == null) return 0L;
         try { return Math.max(0L, appPrefs.getLong(key, 0L)); }
         catch (ClassCastException ignored) { return 0L; }
@@ -2155,8 +2190,7 @@ public class MainActivity extends Activity {
 
     private void saveCurrentPlaybackPosition() {
         if (replacingPlaybackItem || resumePending || player == null || appPrefs == null
-                || currentPlaybackPositionKey.isEmpty() || !"player".equals(currentScreen)
-                || MediaCatalog.LIVE.equals(currentSection)) return;
+                || currentPlaybackPositionKey.isEmpty() || !"player".equals(currentScreen)) return;
         long position = Math.max(0L, player.getCurrentPosition());
         if (position == 0L) return;
         long duration = player.getDuration();
@@ -2169,9 +2203,14 @@ public class MainActivity extends Activity {
     }
 
     private void clearSavedPlaybackPosition() {
-        if (appPrefs != null && !currentPlaybackPositionKey.isEmpty())
-            appPrefs.edit().remove(currentPlaybackPositionKey).apply();
+        if (appPrefs != null) {
+            android.content.SharedPreferences.Editor editor = appPrefs.edit();
+            if (!currentPlaybackPositionKey.isEmpty()) editor.remove(currentPlaybackPositionKey);
+            if (!currentLegacyPlaybackPositionKey.isEmpty()) editor.remove(currentLegacyPlaybackPositionKey);
+            editor.apply();
+        }
         currentPlaybackPositionKey = "";
+        currentLegacyPlaybackPositionKey = "";
         pendingResumePositionMs = 0L;
         resumePending = false;
     }
@@ -2459,7 +2498,10 @@ public class MainActivity extends Activity {
     private void playEpisodeAt(int index) {
         if (index < 0 || index >= activeEpisodes.size()) return;
         MediaCatalog.Episode episode = activeEpisodes.get(index);
-        if (play(client.episodeUrl(episode), activeSeriesTitle + " — " + episode.name)) {
+        String seriesIdentity = detailEntry != null && detailEntry.id != null && !detailEntry.id.isEmpty()
+                ? detailEntry.id : activeSeriesTitle;
+        String episodeIdentity = "series:" + seriesIdentity + ":episode:" + episode.id;
+        if (play(client.episodeUrl(episode), activeSeriesTitle + " — " + episode.name, episodeIdentity)) {
             activeEpisodeIndex = index;
             if (detailEntry != null && MediaCatalog.SERIES.equals(detailEntry.kind))
                 appPrefs.edit().putString(lastEpisodeKey(detailEntry), episode.id).apply();
