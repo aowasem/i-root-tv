@@ -14,8 +14,8 @@ android {
         applicationId = "com.iroot.tvstream"
         minSdk = 23
         targetSdk = 35
-        versionCode = 20
-        versionName = "0.12.8"
+        versionCode = 21
+        versionName = "0.12.9"
     }
 
     signingConfigs {
@@ -40,4 +40,5 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.11.1")
     implementation("androidx.media3:media3-exoplayer-hls:1.11.1")
     implementation("androidx.media3:media3-ui:1.11.1")
+    implementation("org.videolan.android:libvlc-all:3.7.8")
 }
