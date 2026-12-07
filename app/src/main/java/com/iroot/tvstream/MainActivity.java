@@ -1923,7 +1923,7 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onStop() {
-        saveCurrentPlaybackPosition();
+        saveCurrentPlaybackPosition(true);
         playerUiHandler.removeCallbacks(savePlaybackPositionTask);
         if (adhanReceiverRegistered) {
             unregisterReceiver(prayerUiReceiver);
@@ -1965,7 +1965,7 @@ public class MainActivity extends Activity {
         addSettingCard(cards, "☆", "إدارة المفضلة", appPrefs.getStringSet("favorites", new HashSet<>()).size() + " عنصر", MINT, this::clearFavorites);
         addSettingCard(cards, "♙", "الحساب", "تغيير بيانات الاشتراك", BLUE, this::changeAccount);
         addSettingCard(cards, "◷", "مواقيت الصلاة", appPrefs.getString("prayer_city", "اختر المدينة"), PURPLE, () -> showPrayerSettings(false));
-        addSettingCard(cards, "i", "عن التطبيق", "i-root tv  •  0.13.4", PURPLE, this::about);
+        addSettingCard(cards, "i", "عن التطبيق", "i-root tv  •  0.13.5", PURPLE, this::about);
         setContentView(appRoot);
         if (cards.getChildCount() > 0) cards.getChildAt(0).requestFocus();
     }
@@ -2173,8 +2173,6 @@ public class MainActivity extends Activity {
     private void applyPendingResumePosition() {
         if (!resumePending || player == null || currentPlaybackPositionKey.isEmpty()) return;
         long position = pendingResumePositionMs;
-        resumePending = false;
-        pendingResumePositionMs = 0L;
         long duration = player.getDuration();
         if (duration > 0 && duration != androidx.media3.common.C.TIME_UNSET
                 && position >= Math.max(0L, duration - 15_000L)) {
@@ -2190,12 +2188,18 @@ public class MainActivity extends Activity {
             return;
         }
         player.seekTo(position);
+        resumePending = false;
+        pendingResumePositionMs = 0L;
     }
 
     private void saveCurrentPlaybackPosition() {
+        saveCurrentPlaybackPosition(false);
+    }
+
+    private void saveCurrentPlaybackPosition(boolean flushToDisk) {
         if (replacingPlaybackItem || resumePending || player == null || appPrefs == null
                 || currentPlaybackPositionKey.isEmpty() || !"player".equals(currentScreen)) return;
-        long position = Math.max(0L, player.getCurrentPosition());
+        long position = Math.max(0L, player.getContentPosition());
         if (position == 0L) return;
         long duration = player.getDuration();
         if (duration > 0 && duration != androidx.media3.common.C.TIME_UNSET
@@ -2203,7 +2207,9 @@ public class MainActivity extends Activity {
             clearSavedPlaybackPosition();
             return;
         }
-        appPrefs.edit().putLong(currentPlaybackPositionKey, position).apply();
+        android.content.SharedPreferences.Editor editor = appPrefs.edit().putLong(currentPlaybackPositionKey, position);
+        if (flushToDisk) editor.commit();
+        else editor.apply();
     }
 
     private void clearSavedPlaybackPosition() {
@@ -2542,7 +2548,7 @@ public class MainActivity extends Activity {
     }
 
     private void closePlayback() {
-        saveCurrentPlaybackPosition();
+        saveCurrentPlaybackPosition(true);
         playerUiHandler.removeCallbacks(savePlaybackPositionTask);
         pendingDpadSeekMs = -1L;
         playerUiHandler.removeCallbacks(hidePlayerControlsTask);
@@ -3095,7 +3101,7 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
-        saveCurrentPlaybackPosition();
+        saveCurrentPlaybackPosition(true);
         playerUiHandler.removeCallbacks(savePlaybackPositionTask);
         playerUiHandler.removeCallbacks(hidePlayerControlsTask);
         playerUiHandler.removeCallbacks(updatePlaybackProgressTask);
