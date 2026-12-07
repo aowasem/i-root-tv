@@ -212,6 +212,9 @@ public class MainActivity extends Activity {
     private String searchQuery = "";
     private String currentTitle = "";
     private String currentUrl = "";
+    private String vlcDefaultReturnScreen = "";
+    private String vlcReturnUrl = "";
+    private String vlcReturnTitle = "";
     private boolean consumedPlayerCenterUp;
     private long pendingDpadSeekMs = -1L;
     private String settingsReturnScreen = "home";
@@ -1840,7 +1843,24 @@ public class MainActivity extends Activity {
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == VLC_PLAYER_REQUEST_CODE) {
-            if (player != null && "player".equals(currentScreen) && !currentUrl.isEmpty()) {
+            if ("vlcDefault".equals(currentScreen)) {
+                String returnScreen = vlcDefaultReturnScreen;
+                currentScreen = returnScreen == null || returnScreen.isEmpty() ? "home" : returnScreen;
+                if ("player".equals(currentScreen) && player != null && !vlcReturnUrl.isEmpty()) {
+                    currentUrl = vlcReturnUrl;
+                    currentTitle = vlcReturnTitle;
+                    player.prepare();
+                    player.pause();
+                    updatePlayPauseButton();
+                    showPlayerControls(true);
+                } else {
+                    currentUrl = "";
+                    currentTitle = "";
+                }
+                vlcDefaultReturnScreen = "";
+                vlcReturnUrl = "";
+                vlcReturnTitle = "";
+            } else if (player != null && "player".equals(currentScreen) && !currentUrl.isEmpty()) {
                 player.prepare();
                 player.pause();
                 updatePlayPauseButton();
@@ -1927,10 +1947,11 @@ public class MainActivity extends Activity {
         addSettingCard(cards, appPrefs.getBoolean("previews", true) ? "◉" : "○", "معاينات الصور",
                 appPrefs.getBoolean("previews", true) ? "مفعلة" : "متوقفة", PURPLE, this::togglePreviews);
         addSettingCard(cards, "▶", "صيغة البث المباشر", appPrefs.getString("live_format", "ts").toUpperCase(), AMBER, this::chooseLiveFormat);
+        addSettingCard(cards, "▶", "مشغل الفيديو الافتراضي", videoPlayerLabel(), PURPLE, this::chooseVideoPlayer);
         addSettingCard(cards, "☆", "إدارة المفضلة", appPrefs.getStringSet("favorites", new HashSet<>()).size() + " عنصر", MINT, this::clearFavorites);
         addSettingCard(cards, "♙", "الحساب", "تغيير بيانات الاشتراك", BLUE, this::changeAccount);
         addSettingCard(cards, "◷", "مواقيت الصلاة", appPrefs.getString("prayer_city", "اختر المدينة"), PURPLE, () -> showPrayerSettings(false));
-        addSettingCard(cards, "i", "عن التطبيق", "i-root tv  •  0.10.0", PURPLE, this::about);
+        addSettingCard(cards, "i", "عن التطبيق", "i-root tv  •  0.13.0", PURPLE, this::about);
         setContentView(appRoot);
         if (cards.getChildCount() > 0) cards.getChildAt(0).requestFocus();
     }
@@ -1953,6 +1974,26 @@ public class MainActivity extends Activity {
         p.width = dp(cardWidth); p.height = dp(145);
         p.setMargins(dp(7), dp(7), dp(7), dp(7)); parent.addView(card, p);
         card.setOnClickListener(v -> action.run()); setFocusAnimation(card, color);
+    }
+
+    private String videoPlayerLabel() {
+        return "media3".equals(appPrefs.getString("video_player_engine", "vlc"))
+                ? "Media3" : "VLC";
+    }
+
+    private void chooseVideoPlayer() {
+        String[] options = {"VLC — المشغل الجديد", "Media3 — المشغل الحالي"};
+        int selected = "media3".equals(appPrefs.getString("video_player_engine", "vlc")) ? 1 : 0;
+        new AlertDialog.Builder(this)
+                .setTitle("مشغل الفيديو الافتراضي")
+                .setSingleChoiceItems(options, selected, (dialog, which) -> {
+                    appPrefs.edit().putString("video_player_engine", which == 0 ? "vlc" : "media3").apply();
+                    dialog.dismiss();
+                    showSettings();
+                    toast("سيُستخدم " + videoPlayerLabel() + " عند تشغيل المواد الجديدة");
+                })
+                .setNegativeButton("إلغاء", null)
+                .show();
     }
 
     private void togglePreviews() {
@@ -2012,6 +2053,39 @@ public class MainActivity extends Activity {
     }
 
     // PLAYER ----------------------------------------------------------------
+    private boolean launchVlcAsDefault(String url, String title) {
+        vlcDefaultReturnScreen = currentScreen;
+        vlcReturnUrl = currentUrl;
+        vlcReturnTitle = currentTitle;
+        if ("player".equals(currentScreen) && player != null) {
+            player.pause();
+            player.stop();
+        }
+        currentUrl = url;
+        currentTitle = title;
+        currentScreen = "vlcDefault";
+        Intent intent = new Intent(this, VlcPlaybackActivity.class);
+        intent.putExtra(VlcPlaybackActivity.EXTRA_URL, url);
+        intent.putExtra(VlcPlaybackActivity.EXTRA_TITLE, title);
+        try {
+            startActivityForResult(intent, VLC_PLAYER_REQUEST_CODE);
+            return true;
+        } catch (RuntimeException error) {
+            currentScreen = vlcDefaultReturnScreen;
+            currentUrl = vlcReturnUrl;
+            currentTitle = vlcReturnTitle;
+            if ("player".equals(currentScreen) && player != null) {
+                player.prepare();
+                player.play();
+            }
+            vlcDefaultReturnScreen = "";
+            vlcReturnUrl = "";
+            vlcReturnTitle = "";
+            toast("تعذر فتح مشغل VLC على هذا الجهاز.");
+            return false;
+        }
+    }
+
     private void openVlcPlayer() {
         if (currentUrl == null || currentUrl.isEmpty() || player == null) return;
         player.pause();
@@ -2029,6 +2103,8 @@ public class MainActivity extends Activity {
     }
 
     private boolean play(String url, String title) {
+        if (!"media3".equals(appPrefs.getString("video_player_engine", "vlc")))
+            return launchVlcAsDefault(url, title);
         boolean alreadyOnPlayer = "player".equals(currentScreen);
         if (!alreadyOnPlayer) {
             previousScreen = currentScreen;
