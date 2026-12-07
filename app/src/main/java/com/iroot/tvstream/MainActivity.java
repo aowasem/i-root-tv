@@ -61,7 +61,13 @@ import android.util.LruCache;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.common.util.UnstableApi;
+import androidx.media3.datasource.DefaultDataSource;
+import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy;
 import androidx.media3.ui.PlayerView;
 
 import org.json.JSONObject;
@@ -72,6 +78,10 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -81,10 +91,10 @@ import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+@UnstableApi
 public class MainActivity extends Activity {
     private static final int AUDIO_PICK_REQUEST = 511;
     private static final int IMAGE_PICK_REQUEST = 513;
-    private static final int VLC_PLAYER_REQUEST_CODE = 514;
     private static final int EXACT_ALARM_REQUEST = 512;
     private static final String CATEGORY_RECENT = "__recent__";
     private static final String CATEGORY_FAVORITES = "__favorites__";
@@ -144,7 +154,6 @@ public class MainActivity extends Activity {
     private Button previousEpisodeButton;
     private Button playPauseButton;
     private Button nextEpisodeButton;
-    private Button vlcPlayerButton;
     private SeekBar playbackSeekBar;
     private TextView playbackTimeLabel;
     private final Handler playerUiHandler = new Handler(Looper.getMainLooper());
@@ -212,9 +221,9 @@ public class MainActivity extends Activity {
     private String searchQuery = "";
     private String currentTitle = "";
     private String currentUrl = "";
-    private String vlcDefaultReturnScreen = "";
-    private String vlcReturnUrl = "";
-    private String vlcReturnTitle = "";
+    private int transientPlaybackRetryCount;
+    private long playbackStartedElapsedMs;
+    private Runnable pendingPlaybackRetry;
     private boolean consumedPlayerCenterUp;
     private long pendingDpadSeekMs = -1L;
     private String settingsReturnScreen = "home";
@@ -241,7 +250,14 @@ public class MainActivity extends Activity {
         }
         if (appPrefs.getBoolean("prayer_alerts_enabled", false)) preloadMosqueImages();
         wideLayout = getResources().getConfiguration().screenWidthDp >= 850;
-        player = new ExoPlayer.Builder(this).build();
+        DefaultHttpDataSource.Factory httpDataSourceFactory = new DefaultHttpDataSource.Factory()
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(15_000)
+                .setReadTimeoutMs(30_000);
+        DefaultDataSource.Factory dataSourceFactory = new DefaultDataSource.Factory(this, httpDataSourceFactory);
+        DefaultMediaSourceFactory mediaSourceFactory = new DefaultMediaSourceFactory(dataSourceFactory)
+                .setLoadErrorHandlingPolicy(new DefaultLoadErrorHandlingPolicy(8));
+        player = new ExoPlayer.Builder(this).setMediaSourceFactory(mediaSourceFactory).build();
         playerView = new PlayerView(this);
         playerView.setPlayer(player);
         playerView.setUseController(false);
@@ -249,18 +265,14 @@ public class MainActivity extends Activity {
         playerView.setBackgroundColor(Color.BLACK);
         player.addListener(new Player.Listener() {
             @Override public void onIsPlayingChanged(boolean isPlaying) {
+                if (isPlaying) playbackStartedElapsedMs = android.os.SystemClock.elapsedRealtime();
                 updatePlayPauseButton();
             }
             @Override public void onPlaybackStateChanged(int playbackState) {
                 updatePlayPauseButton();
             }
             @Override public void onPlayerError(PlaybackException error) {
-                runOnUiThread(() -> {
-                    Toast.makeText(MainActivity.this,
-                            "تعذر تشغيل المحتوى (رمز الخطأ " + error.errorCode + "). راجع صلاحية الاشتراك أو صيغة البث.",
-                            Toast.LENGTH_LONG).show();
-                    showPlayerControls(true);
-                });
+                runOnUiThread(() -> handlePlaybackError(error));
             }
         });
 
@@ -1841,33 +1853,6 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == VLC_PLAYER_REQUEST_CODE) {
-            if ("vlcDefault".equals(currentScreen)) {
-                String returnScreen = vlcDefaultReturnScreen;
-                currentScreen = returnScreen == null || returnScreen.isEmpty() ? "home" : returnScreen;
-                if ("player".equals(currentScreen) && player != null && !vlcReturnUrl.isEmpty()) {
-                    currentUrl = vlcReturnUrl;
-                    currentTitle = vlcReturnTitle;
-                    player.prepare();
-                    player.pause();
-                    updatePlayPauseButton();
-                    showPlayerControls(true);
-                } else {
-                    currentUrl = "";
-                    currentTitle = "";
-                }
-                vlcDefaultReturnScreen = "";
-                vlcReturnUrl = "";
-                vlcReturnTitle = "";
-            } else if (player != null && "player".equals(currentScreen) && !currentUrl.isEmpty()) {
-                player.prepare();
-                player.pause();
-                updatePlayPauseButton();
-                showPlayerControls(true);
-            }
-            return;
-        }
         if (resultCode != RESULT_OK || data == null) return;
         if (requestCode == AUDIO_PICK_REQUEST && data.getData() != null) {
             Uri audio = data.getData();
@@ -1947,7 +1932,6 @@ public class MainActivity extends Activity {
         addSettingCard(cards, appPrefs.getBoolean("previews", true) ? "◉" : "○", "معاينات الصور",
                 appPrefs.getBoolean("previews", true) ? "مفعلة" : "متوقفة", PURPLE, this::togglePreviews);
         addSettingCard(cards, "▶", "صيغة البث المباشر", appPrefs.getString("live_format", "ts").toUpperCase(), AMBER, this::chooseLiveFormat);
-        addSettingCard(cards, "▶", "مشغل الفيديو الافتراضي", videoPlayerLabel(), PURPLE, this::chooseVideoPlayer);
         addSettingCard(cards, "☆", "إدارة المفضلة", appPrefs.getStringSet("favorites", new HashSet<>()).size() + " عنصر", MINT, this::clearFavorites);
         addSettingCard(cards, "♙", "الحساب", "تغيير بيانات الاشتراك", BLUE, this::changeAccount);
         addSettingCard(cards, "◷", "مواقيت الصلاة", appPrefs.getString("prayer_city", "اختر المدينة"), PURPLE, () -> showPrayerSettings(false));
@@ -1974,26 +1958,6 @@ public class MainActivity extends Activity {
         p.width = dp(cardWidth); p.height = dp(145);
         p.setMargins(dp(7), dp(7), dp(7), dp(7)); parent.addView(card, p);
         card.setOnClickListener(v -> action.run()); setFocusAnimation(card, color);
-    }
-
-    private String videoPlayerLabel() {
-        return "media3".equals(appPrefs.getString("video_player_engine", "vlc"))
-                ? "Media3" : "VLC";
-    }
-
-    private void chooseVideoPlayer() {
-        String[] options = {"VLC — المشغل الجديد", "Media3 — المشغل الحالي"};
-        int selected = "media3".equals(appPrefs.getString("video_player_engine", "vlc")) ? 1 : 0;
-        new AlertDialog.Builder(this)
-                .setTitle("مشغل الفيديو الافتراضي")
-                .setSingleChoiceItems(options, selected, (dialog, which) -> {
-                    appPrefs.edit().putString("video_player_engine", which == 0 ? "vlc" : "media3").apply();
-                    dialog.dismiss();
-                    showSettings();
-                    toast("سيُستخدم " + videoPlayerLabel() + " عند تشغيل المواد الجديدة");
-                })
-                .setNegativeButton("إلغاء", null)
-                .show();
     }
 
     private void togglePreviews() {
@@ -2053,58 +2017,8 @@ public class MainActivity extends Activity {
     }
 
     // PLAYER ----------------------------------------------------------------
-    private boolean launchVlcAsDefault(String url, String title) {
-        vlcDefaultReturnScreen = currentScreen;
-        vlcReturnUrl = currentUrl;
-        vlcReturnTitle = currentTitle;
-        if ("player".equals(currentScreen) && player != null) {
-            player.pause();
-            player.stop();
-        }
-        currentUrl = url;
-        currentTitle = title;
-        currentScreen = "vlcDefault";
-        Intent intent = new Intent(this, VlcPlaybackActivity.class);
-        intent.putExtra(VlcPlaybackActivity.EXTRA_URL, url);
-        intent.putExtra(VlcPlaybackActivity.EXTRA_TITLE, title);
-        try {
-            startActivityForResult(intent, VLC_PLAYER_REQUEST_CODE);
-            return true;
-        } catch (RuntimeException error) {
-            currentScreen = vlcDefaultReturnScreen;
-            currentUrl = vlcReturnUrl;
-            currentTitle = vlcReturnTitle;
-            if ("player".equals(currentScreen) && player != null) {
-                player.prepare();
-                player.play();
-            }
-            vlcDefaultReturnScreen = "";
-            vlcReturnUrl = "";
-            vlcReturnTitle = "";
-            toast("تعذر فتح مشغل VLC على هذا الجهاز.");
-            return false;
-        }
-    }
-
-    private void openVlcPlayer() {
-        if (currentUrl == null || currentUrl.isEmpty() || player == null) return;
-        player.pause();
-        player.stop();
-        Intent intent = new Intent(this, VlcPlaybackActivity.class);
-        intent.putExtra(VlcPlaybackActivity.EXTRA_URL, currentUrl);
-        intent.putExtra(VlcPlaybackActivity.EXTRA_TITLE, currentTitle);
-        try {
-            startActivityForResult(intent, VLC_PLAYER_REQUEST_CODE);
-        } catch (RuntimeException error) {
-            player.prepare();
-            player.play();
-            toast("تعذر فتح مشغل VLC على هذا الجهاز.");
-        }
-    }
-
+    // PLAYER ----------------------------------------------------------------
     private boolean play(String url, String title) {
-        if (!"media3".equals(appPrefs.getString("video_player_engine", "vlc")))
-            return launchVlcAsDefault(url, title);
         boolean alreadyOnPlayer = "player".equals(currentScreen);
         if (!alreadyOnPlayer) {
             previousScreen = currentScreen;
@@ -2116,18 +2030,6 @@ public class MainActivity extends Activity {
             playerScreen.addView(playerView, new FrameLayout.LayoutParams(-1, -1));
             buildPlayerControls();
             playerScreen.addView(playerControls, createPlayerControlsLayoutParams());
-            vlcPlayerButton = actionButton("VLC", 0xFF5A3B84);
-            vlcPlayerButton.setId(View.generateViewId());
-            vlcPlayerButton.setContentDescription("التشغيل باستخدام مشغل VLC");
-            vlcPlayerButton.setTextSize(13);
-            FrameLayout.LayoutParams vlcButtonParams = new FrameLayout.LayoutParams(dp(82), dp(46),
-                    Gravity.TOP | Gravity.RIGHT);
-            vlcButtonParams.topMargin = dp(20);
-            vlcButtonParams.rightMargin = dp(22);
-            playerScreen.addView(vlcPlayerButton, vlcButtonParams);
-            vlcPlayerButton.setNextFocusDownId(playPauseButton.getId());
-            playerView.setNextFocusUpId(vlcPlayerButton.getId());
-            vlcPlayerButton.setOnClickListener(v -> openVlcPlayer());
             setContentView(playerScreen);
             playerView.requestFocus();
             playerView.setClickable(true);
@@ -2143,6 +2045,10 @@ public class MainActivity extends Activity {
                 return true;
             });
         }
+        if (pendingPlaybackRetry != null) playerUiHandler.removeCallbacks(pendingPlaybackRetry);
+        pendingPlaybackRetry = null;
+        transientPlaybackRetryCount = 0;
+        playbackStartedElapsedMs = 0L;
         currentTitle = title;
         currentUrl = url;
         pendingDpadSeekMs = -1L;
@@ -2163,6 +2069,89 @@ public class MainActivity extends Activity {
         updatePlayPauseButton();
         showPlayerControls(false);
         return true;
+    }
+
+    private void handlePlaybackError(PlaybackException error) {
+        if (!"player".equals(currentScreen) || currentUrl == null || currentUrl.isEmpty()) return;
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (playbackStartedElapsedMs > 0 && now - playbackStartedElapsedMs >= 60_000L)
+            transientPlaybackRetryCount = 0;
+
+        boolean transientIo = error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+                || error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+                || error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT;
+        if (transientIo && player != null && player.getPlayWhenReady() && transientPlaybackRetryCount < 2) {
+            long position = MediaCatalog.LIVE.equals(currentSection) ? 0L : Math.max(0L, player.getCurrentPosition());
+            String retryUrl = currentUrl;
+            boolean shouldPlay = player.getPlayWhenReady();
+            int attempt = ++transientPlaybackRetryCount;
+            long delay = attempt == 1 ? 1_500L : 4_000L;
+            Toast.makeText(this, "انقطع اتصال البث؛ جارٍ إعادة الاتصال (" + attempt + "/2)…",
+                    Toast.LENGTH_LONG).show();
+            if (pendingPlaybackRetry != null) playerUiHandler.removeCallbacks(pendingPlaybackRetry);
+            pendingPlaybackRetry = () -> {
+                pendingPlaybackRetry = null;
+                if (!"player".equals(currentScreen) || player == null || !retryUrl.equals(currentUrl)) return;
+                try {
+                    player.setMediaItem(MediaItem.fromUri(retryUrl), position);
+                    player.prepare();
+                    if (shouldPlay) player.play(); else player.pause();
+                } catch (RuntimeException retryError) {
+                    showPlaybackFailure(error);
+                }
+            };
+            playerUiHandler.postDelayed(pendingPlaybackRetry, delay);
+            showPlayerControls(true);
+            return;
+        }
+        showPlayerControls(true);
+        showPlaybackFailure(error);
+    }
+
+    private void showPlaybackFailure(PlaybackException error) {
+        String codeName;
+        try { codeName = PlaybackException.getErrorCodeName(error.errorCode); }
+        catch (RuntimeException ignored) { codeName = "غير معروف"; }
+        String detail = playbackCauseSummary(error);
+        String explanation = error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+                ? "الخطأ 2000 هو خطأ إدخال/إخراج غير محدد؛ الرقم وحده لا يحدد إن كانت المشكلة من الاشتراك أو اتصال البث."
+                : "الرمز يحدد فئة الخطأ فقط؛ راجع التفصيل أعلاه لمعرفة ما أعاده الخادم أو الشبكة.";
+        String message = "رمز Media3: " + error.errorCode + " (" + codeName + ")"
+                + (detail.isEmpty() ? "" : "\nالتفصيل: " + detail)
+                + "\n\n" + explanation;
+        new AlertDialog.Builder(this).setTitle("تعذر استمرار البث")
+                .setMessage(message)
+                .setNegativeButton("إغلاق", null)
+                .setPositiveButton("إعادة الاتصال", (dialog, which) -> retryCurrentPlayback())
+                .show();
+    }
+
+    private String playbackCauseSummary(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof HttpDataSource.InvalidResponseCodeException) {
+                return "رد الخادم برمز HTTP "
+                        + ((HttpDataSource.InvalidResponseCodeException) cause).responseCode;
+            }
+            if (cause instanceof SocketTimeoutException) return "انتهت مهلة انتظار بيانات الشبكة";
+            if (cause instanceof UnknownHostException) return "تعذر العثور على عنوان خادم البث";
+            if (cause instanceof SocketException || cause instanceof java.io.EOFException)
+                return "أغلق الخادم أو الشبكة اتصال البث";
+            if (cause instanceof IOException) return "خطأ نقل بيانات: " + cause.getClass().getSimpleName();
+        }
+        return "";
+    }
+
+    private void retryCurrentPlayback() {
+        if (player == null || currentUrl == null || currentUrl.isEmpty()) return;
+        long position = MediaCatalog.LIVE.equals(currentSection) ? 0L : Math.max(0L, player.getCurrentPosition());
+        try {
+            player.setMediaItem(MediaItem.fromUri(currentUrl), position);
+            player.prepare();
+            player.play();
+            showPlayerControls(true);
+        } catch (RuntimeException error) {
+            Toast.makeText(this, "تعذر إعادة الاتصال بالبث.", Toast.LENGTH_LONG).show();
+        }
     }
 
     private void buildPlayerControls() {
